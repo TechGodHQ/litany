@@ -35,6 +35,60 @@ outputs are byte-deterministic. Generation only maintains the contract. It does
 not start local HTTP/MCP surfaces, deploy the Litany service, publish an npm
 package, or configure an Iris provider.
 
+## Running Litany
+
+The `litany-server` package exposes three binaries. A Rust/Cargo toolchain is
+the only prerequisite; every command below runs from a fresh clone at the
+repository root. The server reads exactly two environment variables:
+
+| Variable | Default | Used by |
+| --- | --- | --- |
+| `LITANY_DB` | `litany.db` | All three binaries — path to the SQLite database. |
+| `LITANY_HTTP_BIND` | `127.0.0.1:8941` | `litany-http` — loopback address to listen on. |
+
+- **`litany-cli`** — one-shot CLI for the generated operations. `--help` prints
+  the generated command tree and exits:
+
+  ```sh
+  cargo run --locked -p litany-server --bin litany-cli -- --help
+  ```
+
+- **`litany-http`** — HTTP surface. Start it with a writable database path, then
+  read the task list from another terminal:
+
+  ```sh
+  LITANY_DB=./litany.db LITANY_HTTP_BIND=127.0.0.1:8941 \
+    cargo run --locked -p litany-server --bin litany-http
+  ```
+
+  ```sh
+  curl http://127.0.0.1:8941/tasks
+  ```
+
+  Stop the server with Ctrl-C (SIGINT) or SIGTERM; both shut it down cleanly.
+
+- **`litany-mcp`** — MCP surface over stdio, backed by the same database:
+
+  ```sh
+  LITANY_DB=./litany.db cargo run --locked -p litany-server --bin litany-mcp
+  ```
+
+  The process speaks MCP JSON-RPC on stdin/stdout, so an MCP client launches it
+  as a stdio server.
+
+### Container image
+
+Published images live at `ghcr.io/techgodhq/litany`; tags include `v0.1.1`
+(digest `sha256:3b57c58038efc6ffb0fa729c5668556732a65602bb46e5e6eb9f96e9bd3880cc`,
+linux/amd64 and linux/arm64), `v0.1.0` and `latest`. The image runs
+`litany-http` as its entrypoint, listens on port `8941` and sets
+`LITANY_DB=/data/litany.db`, so mount a volume at `/data` to persist tasks:
+
+```sh
+docker run --rm -p 8941:8941 -v litany-data:/data ghcr.io/techgodhq/litany:v0.1.1
+curl http://127.0.0.1:8941/tasks
+```
+
 ## Schedule context and edits
 
 The owner-approved contract for schedule changes, occurrence history, streak interpretation, legacy limits, and future implementation slices is in [docs/schedule-context.md](docs/schedule-context.md).
