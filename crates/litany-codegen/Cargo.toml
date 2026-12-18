@@ -7,8 +7,8 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-hydra-codegen = { git = "https://github.com/TechGodHQ/hydra", tag = "v0.3.0" }
-hydra-core = { git = "https://github.com/TechGodHQ/hydra", tag = "v0.3.0" }
+hydra-codegen = { git = "https://github.com/TechGodHQ/hydra", tag = "v0.4.0" }
+hydra-core = { git = "https://github.com/TechGodHQ/hydra", tag = "v0.4.0" }
 serde_yaml = "0.9"
 
 [dev-dependencies]
