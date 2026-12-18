@@ -405,7 +405,9 @@ pub async fn run_http() -> anyhow::Result<()> {
     let db = std::env::var("LITANY_DB").unwrap_or_else(|_| "litany.db".into());
     let bind = configured_http_bind();
     let listener = tokio::net::TcpListener::bind(&bind).await?;
-    axum::serve(listener, http_router(AppState::open(db)?))
+    let state = AppState::open(db)?;
+    let app = http_router(state.clone()).merge(mcp_http_router(state)?);
+    axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
@@ -446,6 +448,75 @@ async fn shutdown_signal() {
 
     eprintln!("litany-http: shutdown signal received; shutting down gracefully");
 }
+/// Adapt a generated MCP tool call to the one Litany operation dispatcher.
+///
+/// This function is deliberately shared by the stdio and HTTP transports so a
+/// transport cannot grow a second parameter-routing implementation.
+pub async fn dispatch_mcp_tool(
+    state: &AppState,
+    locations: &Value,
+    name: String,
+    args: Value,
+) -> Result<Value, String> {
+    let Some(args) = args.as_object() else {
+        return Err("tool arguments must be an object".to_owned());
+    };
+    let mut path = BTreeMap::new();
+    let mut query = BTreeMap::new();
+    let mut body = serde_json::Map::new();
+    for (key, location) in locations[&name].as_object().cloned().unwrap_or_default() {
+        let value = args.get(&key).cloned().unwrap_or(Value::Null);
+        match location.as_str() {
+            Some("path") => {
+                path.insert(key, value.as_str().unwrap_or_default().to_owned());
+            }
+            Some("query") => {
+                if let Some(value) = query_parameter(&value) {
+                    query.insert(key, value);
+                }
+            }
+            Some("body") => {
+                body.insert(key, value);
+            }
+            _ => return Err(format!("invalid generated parameter location for {key}")),
+        }
+    }
+    execute_operation(
+        state,
+        &name,
+        generated::GeneratedOperationInput {
+            path,
+            query,
+            body: Value::Object(body),
+        },
+    )
+    .await
+    .map_err(|error| error.message)
+}
+
+/// Build the Litany MCP-over-HTTP router without binding a listener.
+///
+/// The generated transport is nested at the explicit `/mcp` path; the
+/// embedding `litany-http` process owns the listener so REST and MCP share one
+/// process and one open `Store`.
+pub fn mcp_http_router(state: AppState) -> anyhow::Result<Router> {
+    let tools: Value = serde_json::from_str(GENERATED_MCP_JSON)?;
+    let locations = tools["locations"].clone();
+    let config = hydra_mcp_http::ServerConfig::new(
+        "litany",
+        env!("CARGO_PKG_VERSION"),
+        tools,
+        hydra_mcp_http::OriginPolicy::RejectPresented,
+    );
+    let runtime = hydra_mcp_http::router(config, move |name, args| {
+        let state = state.clone();
+        let locations = locations.clone();
+        async move { dispatch_mcp_tool(&state, &locations, name, args).await }
+    })
+    .map_err(|error| anyhow::anyhow!("mcp HTTP configuration error: {error}"))?;
+    Ok(Router::new().nest("/mcp", runtime))
+}
+
 pub async fn run_mcp() -> anyhow::Result<()> {
     let tools: Value = serde_json::from_str(GENERATED_MCP_JSON)?;
     let locations = tools["locations"].clone();
@@ -458,39 +529,7 @@ pub async fn run_mcp() -> anyhow::Result<()> {
         move |name, args| {
             let state = state.clone();
             let locations = locations.clone();
-            async move {
-                let mut path = BTreeMap::new();
-                let mut query = BTreeMap::new();
-                let mut body = serde_json::Map::new();
-                for (key, location) in locations[&name].as_object().cloned().unwrap_or_default() {
-                    let value = args.get(&key).cloned().unwrap_or(Value::Null);
-                    match location.as_str() {
-                        Some("path") => {
-                            path.insert(key, value.as_str().unwrap_or_default().to_owned());
-                        }
-                        Some("query") => {
-                            if let Some(value) = query_parameter(&value) {
-                                query.insert(key, value);
-                            }
-                        }
-                        Some("body") => {
-                            body.insert(key, value);
-                        }
-                        _ => return Err(format!("invalid generated parameter location for {key}")),
-                    }
-                }
-                execute_operation(
-                    &state,
-                    &name,
-                    generated::GeneratedOperationInput {
-                        path,
-                        query,
-                        body: Value::Object(body),
-                    },
-                )
-                .await
-                .map_err(|error| error.message)
-            }
+            async move { dispatch_mcp_tool(&state, &locations, name, args).await }
         },
     )
     .await

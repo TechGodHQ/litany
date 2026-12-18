@@ -76,6 +76,24 @@ repository root. The server reads exactly two environment variables:
   The process speaks MCP JSON-RPC on stdin/stdout, so an MCP client launches it
   as a stdio server.
 
+- **MCP over Streamable HTTP** — `litany-http` also serves the generated MCP
+  tools at `/mcp` on the same listener. The endpoint is Hydra's
+  `hydra-mcp-http` runtime nested at `/mcp` (protocol revision `2026-07-28`),
+  not a hand-written route, and it serves the full generated tool set including
+  writes for any MCP client that speaks Streamable HTTP. REST routes stay
+  tailnet-only; `/mcp` is reached through the existing OAuth gateway and
+  Tailscale Funnel. There is no second binary or second process: REST and MCP
+  share `LITANY_HTTP_BIND`, the `litany-http` process and its open task store.
+
+  ```sh
+  curl -s -X POST http://127.0.0.1:8941/mcp \
+    -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    -H 'MCP-Protocol-Version: 2026-07-28' \
+    -H 'Mcp-Method: tools/list' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
+  ```
+
 ### Container image
 
 Published images live at `ghcr.io/techgodhq/litany`; tags include `v0.1.1`
