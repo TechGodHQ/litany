@@ -405,8 +405,46 @@ pub async fn run_http() -> anyhow::Result<()> {
     let db = std::env::var("LITANY_DB").unwrap_or_else(|_| "litany.db".into());
     let bind = configured_http_bind();
     let listener = tokio::net::TcpListener::bind(&bind).await?;
-    axum::serve(listener, http_router(AppState::open(db)?)).await?;
+    axum::serve(listener, http_router(AppState::open(db)?))
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
     Ok(())
+}
+
+/// Resolves when the process is asked to stop: Ctrl-C everywhere, plus
+/// SIGTERM on unix (the container entrypoint runs as PID 1, which gets no
+/// default signal handling).
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            eprintln!("litany-http: failed to listen for Ctrl-C: {error}");
+            std::future::pending::<()>().await;
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut signals) => {
+                signals.recv().await;
+            }
+            Err(error) => {
+                eprintln!("litany-http: failed to listen for SIGTERM: {error}");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+
+    eprintln!("litany-http: shutdown signal received; shutting down gracefully");
 }
 pub async fn run_mcp() -> anyhow::Result<()> {
     let tools: Value = serde_json::from_str(GENERATED_MCP_JSON)?;
