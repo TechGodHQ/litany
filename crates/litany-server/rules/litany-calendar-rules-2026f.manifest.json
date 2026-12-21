@@ -1,0 +1,59 @@
+{
+  "blob_count": 340,
+  "boundary_rule": "ambiguous derived local boundaries resolve to the earlier UTC candidate; nonexistent derived local boundaries return nonexistent_local_boundary",
+  "dependency_versions": {
+    "iana-tzdata": "2026f",
+    "tz-rs": "0.7.3"
+  },
+  "excluded_zones": [
+    {
+      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
+      "zone": "America/Edmonton"
+    },
+    {
+      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
+      "zone": "America/Inuvik"
+    },
+    {
+      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
+      "zone": "America/Rainy_River"
+    },
+    {
+      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
+      "zone": "America/Vancouver"
+    },
+    {
+      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
+      "zone": "America/Winnipeg"
+    },
+    {
+      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
+      "zone": "America/Yellowknife"
+    },
+    {
+      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
+      "zone": "Canada/Central"
+    },
+    {
+      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
+      "zone": "Canada/Mountain"
+    },
+    {
+      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
+      "zone": "Canada/Pacific"
+    }
+  ],
+  "iana_release": "2026f",
+  "manifest_id": "iana-tzif-2026f-main-1",
+  "payload_bytes": 214451,
+  "payload_path": "crates/litany-server/rules/litany-calendar-rules-2026f.bin",
+  "payload_sha256": "45731456250f62a16cbb08e4e70450a5e17cb84c7b5690087929e1b40dc83bb6",
+  "resolver": {
+    "name": "litany-server target_calendar",
+    "version": "0.1.1"
+  },
+  "schema_version": 1,
+  "source": "IANA tzdata 2026f, compiled with zic from the official release; compiled zone names included (main zones plus backward links) except the excluded set, blobs deduplicated by content",
+  "supported_range": "year 0001-01-01T00:00:00Z through 9999-12-31T23:59:59.999999999Z",
+  "zone_count": 588
+}
