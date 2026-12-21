@@ -144,6 +144,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -413,8 +419,8 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "hydra-codegen"
-version = "0.3.0"
-source = "git+https://github.com/TechGodHQ/hydra?tag=v0.3.0#4b518b76ea9f731d75ae3e53f536f669dd493791"
+version = "0.4.0"
+source = "git+https://github.com/TechGodHQ/hydra?tag=v0.4.0#add5eb52d5629ad6061b383c3c35caeb65208524"
 dependencies = [
  "anyhow",
  "hydra-core",
@@ -425,8 +431,8 @@ dependencies = [
 
 [[package]]
 name = "hydra-core"
-version = "0.3.0"
-source = "git+https://github.com/TechGodHQ/hydra?tag=v0.3.0#4b518b76ea9f731d75ae3e53f536f669dd493791"
+version = "0.4.0"
+source = "git+https://github.com/TechGodHQ/hydra?tag=v0.4.0#add5eb52d5629ad6061b383c3c35caeb65208524"
 dependencies = [
  "anyhow",
  "serde",
@@ -435,9 +441,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hydra-mcp-http"
+version = "0.4.0"
+source = "git+https://github.com/TechGodHQ/hydra?tag=v0.4.0#add5eb52d5629ad6061b383c3c35caeb65208524"
+dependencies = [
+ "axum",
+ "base64",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "hydra-mcp-stdio"
-version = "0.3.0"
-source = "git+https://github.com/TechGodHQ/hydra?tag=v0.3.0#4b518b76ea9f731d75ae3e53f536f669dd493791"
+version = "0.4.0"
+source = "git+https://github.com/TechGodHQ/hydra?tag=v0.4.0#add5eb52d5629ad6061b383c3c35caeb65208524"
 dependencies = [
  "serde_json",
  "tokio",
@@ -590,6 +607,7 @@ dependencies = [
  "chrono",
  "clap",
  "hydra-codegen",
+ "hydra-mcp-http",
  "hydra-mcp-stdio",
  "litany-core",
  "litany-store",
