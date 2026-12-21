@@ -9,7 +9,14 @@
 pub mod model;
 pub mod recurrence;
 pub mod streak;
+pub mod target;
 
 pub use model::{AdvanceMode, Occurrence, Recurrence, Task};
 pub use recurrence::{most_recent_satisfied_due, next_due, next_due_for_mode};
 pub use streak::{best, current};
+pub use target::{
+    evaluate, CalendarContextId, CountAccumulator, CountMode, EvidenceScope, FactId,
+    OccurrenceFact, Partiality, PeriodKind, PolicyVersionId, ResolvedTargetWindow, RulesManifestId,
+    SnapshotId, TargetError, TargetEvaluation, TargetPeriod, TargetPolicy, TargetVerdict,
+    Timestamp, UtcBucket, UtcInterval, WindowMode, WindowSelector,
+};
