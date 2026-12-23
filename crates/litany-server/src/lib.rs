@@ -16,6 +16,7 @@ pub mod generated_cli {
 }
 pub const GENERATED_MCP_JSON: &str = include_str!("../../../generated/mcp.json");
 pub const GENERATED_TS_CLIENT: &str = include_str!("../../../generated/ts-client/index.ts");
+pub mod target_calendar;
 
 #[derive(Clone)]
 pub struct AppState {
