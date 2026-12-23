@@ -22,6 +22,17 @@ const MANIFEST_ID: &str = "iana-tzif-2026f-main-1";
 const UTC_CONTEXT: &str = "cal-utc-1";
 const DENVER_CONTEXT: &str = "cal-denver-1";
 const DENVER: &str = "America/Denver";
+const RESTORED_ZONES: [&str; 9] = [
+    "America/Edmonton",
+    "America/Inuvik",
+    "America/Rainy_River",
+    "America/Vancouver",
+    "America/Winnipeg",
+    "America/Yellowknife",
+    "Canada/Central",
+    "Canada/Mountain",
+    "Canada/Pacific",
+];
 
 fn ts(value: &str) -> Timestamp {
     value.parse().expect("valid RFC3339 UTC timestamp")
@@ -254,9 +265,20 @@ fn bundled_manifest_records_the_real_payload_digest() {
     assert_eq!(manifest.iana_release, "2026f");
     assert_eq!(manifest.payload_sha256, sha256_hex(RULES_PAYLOAD));
     assert_eq!(manifest.payload_bytes, RULES_PAYLOAD.len() as u64);
-    assert!(manifest.zone_count > 0);
+    assert_eq!(manifest.zone_count, 597);
+    assert_eq!(manifest.blob_count, 344);
     assert!(bundle.has_zone(DENVER));
     assert!(bundle.has_zone("UTC"));
+    for zone in RESTORED_ZONES {
+        assert!(bundle.has_zone(zone), "{zone} must be bundled");
+    }
+    let manifest_json: serde_json::Value =
+        serde_json::from_str(RULES_MANIFEST_JSON).expect("manifest is valid JSON");
+    assert_eq!(
+        manifest_json["excluded_zones"],
+        serde_json::json!([]),
+        "no zone may be excluded once all nine names are restored"
+    );
     assert_eq!(
         manifest
             .dependency_versions
@@ -1787,33 +1809,133 @@ fn review_invalid_month_origin_is_rejected() {
 }
 
 #[test]
-fn review_excluded_zone_fails_closed() {
-    let excluded = version(
-        "r-excluded-v1",
-        "cal-vancouver",
-        "America/Vancouver",
+fn review_restored_zones_resolve_real_local_boundaries() {
+    // Every formerly excluded name resolves the 2026-03-08 spring-forward day
+    // against the committed payload. The local midnight before the transition
+    // uses standard time and the next local midnight uses the permanent offset,
+    // so each named local day is a real 23-hour UTC window.
+    let cases: [(&str, &str, &str, &str); 9] = [
+        (
+            "America/Vancouver",
+            "cal-vancouver",
+            "2026-03-08T08:00:00Z",
+            "2026-03-09T07:00:00Z",
+        ),
+        (
+            "Canada/Pacific",
+            "cal-canada-pacific",
+            "2026-03-08T08:00:00Z",
+            "2026-03-09T07:00:00Z",
+        ),
+        (
+            "America/Edmonton",
+            "cal-edmonton",
+            "2026-03-08T07:00:00Z",
+            "2026-03-09T06:00:00Z",
+        ),
+        (
+            "America/Inuvik",
+            "cal-inuvik",
+            "2026-03-08T07:00:00Z",
+            "2026-03-09T06:00:00Z",
+        ),
+        (
+            "America/Yellowknife",
+            "cal-yellowknife",
+            "2026-03-08T07:00:00Z",
+            "2026-03-09T06:00:00Z",
+        ),
+        (
+            "Canada/Mountain",
+            "cal-canada-mountain",
+            "2026-03-08T07:00:00Z",
+            "2026-03-09T06:00:00Z",
+        ),
+        (
+            "America/Winnipeg",
+            "cal-winnipeg",
+            "2026-03-08T06:00:00Z",
+            "2026-03-09T05:00:00Z",
+        ),
+        (
+            "America/Rainy_River",
+            "cal-rainy-river",
+            "2026-03-08T06:00:00Z",
+            "2026-03-09T05:00:00Z",
+        ),
+        (
+            "Canada/Central",
+            "cal-canada-central",
+            "2026-03-08T06:00:00Z",
+            "2026-03-09T05:00:00Z",
+        ),
+    ];
+    let mut versions = Vec::new();
+    let mut contexts = Vec::new();
+    for (zone, context_id, _, _) in cases {
+        let version_id = format!("restored-{context_id}");
+        versions.push(version(
+            &version_id,
+            context_id,
+            zone,
+            WindowMode::Anchored,
+            PeriodKind::Days { span: 1 },
+            1,
+            "2020-01-01T00:00:00Z",
+            None,
+            Some(AnchoredOrigin::Day {
+                local_origin: day("2026-03-08"),
+            }),
+            EffectiveStart::Adoption,
+        ));
+        contexts.push(context(context_id, zone));
+    }
+    let resolver =
+        TargetCalendarResolver::new(versions, contexts).expect("resolver catalog is valid");
+
+    for (zone, context_id, start, end) in cases {
+        let version_id = format!("restored-{context_id}");
+        let window = resolver
+            .resolve(&request(
+                &version_id,
+                "2026-03-10T00:00:00Z",
+                explicit(&version_id, context_id, 0),
+            ))
+            .unwrap_or_else(|error| panic!("{zone} must resolve: {error:?}"));
+        assert_bounds(&window, start, end, start, end);
+        assert_eq!(window.capacity, 1, "{zone}");
+        assert_buckets(&window, &[(start, end)]);
+    }
+}
+
+#[test]
+fn review_unknown_zone_fails_closed() {
+    let unknown = version(
+        "r-unknown-v1",
+        "cal-unknown",
+        "America/Not_A_Zone",
         WindowMode::Anchored,
-        PeriodKind::Days { span: 3 },
+        PeriodKind::Days { span: 1 },
         1,
         "2020-01-01T00:00:00Z",
         None,
         Some(AnchoredOrigin::Day {
-            local_origin: day("2026-11-01"),
+            local_origin: day("2026-03-08"),
         }),
         EffectiveStart::Adoption,
     );
     let resolver = TargetCalendarResolver::new(
-        vec![excluded],
-        vec![context("cal-vancouver", "America/Vancouver")],
+        vec![unknown],
+        vec![context("cal-unknown", "America/Not_A_Zone")],
     )
     .expect("resolver catalog is valid");
 
     let error = resolver
         .resolve(&request(
-            "r-excluded-v1",
-            "2026-11-02T00:00:00Z",
-            explicit("r-excluded-v1", "cal-vancouver", 0),
+            "r-unknown-v1",
+            "2026-03-10T00:00:00Z",
+            explicit("r-unknown-v1", "cal-unknown", 0),
         ))
-        .expect_err("a zone omitted from the bundled payload must fail closed");
+        .expect_err("a zone absent from the bundled payload must fail closed");
     assert_eq!(error.literal_name(), "rules_unavailable");
 }
