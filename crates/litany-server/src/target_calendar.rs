@@ -538,15 +538,34 @@ impl TargetCalendarResolver {
                 request.cutoff_utc, policy.effective_start, policy.policy_version_id
             )));
         }
+        // The nominal period must positively overlap the version's effective
+        // interval; a boundary that merely touches the period is not evidence.
+        // This is validated separately from cutoff clipping so that an empty
+        // evaluated slice remains allowed only at the exact start of the
+        // evaluated window (cutoff at the period start or at the version
+        // effective start); clipping that leaves no evidence elsewhere fails.
+        let overlaps_version = bounds.nominal_end > policy.effective_start
+            && policy
+                .effective_end
+                .is_none_or(|end| bounds.nominal_start < end);
+        if !overlaps_version {
+            return Err(TargetError::UnrepresentableWindow(format!(
+                "selected period [{}, {}) has no overlap with the effective interval of policy version {}",
+                bounds.nominal_start, bounds.nominal_end, policy.policy_version_id
+            )));
+        }
         let evaluated_start = bounds.nominal_start.max(policy.effective_start);
         let mut evaluated_end = bounds.nominal_end.min(request.cutoff_utc);
         if let Some(end) = policy.effective_end {
             evaluated_end = evaluated_end.min(end);
         }
-        if evaluated_start > evaluated_end {
+        let cutoff_at_evaluated_start = request.cutoff_utc == evaluated_start;
+        if evaluated_start > evaluated_end
+            || (evaluated_start == evaluated_end && !cutoff_at_evaluated_start)
+        {
             return Err(TargetError::UnrepresentableWindow(format!(
-                "selected period [{}, {}) has no overlap with the evaluated cutoff/effective interval",
-                bounds.nominal_start, bounds.nominal_end
+                "selected period [{}, {}) has no evaluable overlap with cutoff {} and the version effective interval",
+                bounds.nominal_start, bounds.nominal_end, request.cutoff_utc
             )));
         }
 
@@ -684,6 +703,7 @@ fn anchored_bounds(
             policy.policy_version_id
         ))
     })?;
+    validate_anchored_origin(origin)?;
     let (start_date, end_date, capacity) = match (policy.period.kind, origin) {
         (PeriodKind::Days { span }, AnchoredOrigin::Day { local_origin }) => {
             let span_i64 = i64::from(span);
@@ -790,6 +810,17 @@ fn anchored_bounds(
     })
 }
 
+fn validate_anchored_origin(origin: AnchoredOrigin) -> Result<(), TargetError> {
+    if let AnchoredOrigin::Month { month, .. } = origin {
+        if !(1..=12).contains(&month) {
+            return Err(TargetError::InvalidWindow(format!(
+                "anchored month origin month {month} is outside 1..=12"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn containing_index(
     version: &ResolverPolicyVersion,
     cutoff_local_date: NaiveDate,
@@ -801,6 +832,7 @@ fn containing_index(
             policy.policy_version_id
         ))
     })?;
+    validate_anchored_origin(origin)?;
     match (policy.period.kind, origin) {
         (PeriodKind::Days { span }, AnchoredOrigin::Day { local_origin }) => {
             let days = (cutoff_local_date - local_origin).num_days();
@@ -924,22 +956,32 @@ fn build_buckets(
     if evaluated_start == evaluated_end {
         return Ok(Vec::new());
     }
+    // The final bucket ends at the evaluated end; resolving the next local
+    // midnight is only required while the window continues into a later local
+    // date. This keeps the supported maximum instant
+    // (9999-12-31T23:59:59.999999999Z) resolvable: its next local midnight
+    // would fall in year 10000, outside the supported range.
+    let evaluated_end_date = zone.local_datetime(evaluated_end)?.date();
     let mut buckets = Vec::new();
     let mut cursor = evaluated_start;
     loop {
         let local = zone.local_datetime(cursor)?;
         let date = local.date();
-        let next_date = date.succ_opt().ok_or_else(|| {
-            TargetError::UnrepresentableWindow("day bucket boundary is out of range".to_owned())
-        })?;
-        let next_midnight =
-            zone.resolve_local(local_midnight(next_date)?, "resolved day-bucket boundary")?;
-        if next_midnight <= cursor {
-            return Err(TargetError::InvalidWindow(
-                "resolved day bucket does not advance".to_owned(),
-            ));
-        }
-        let bucket_end = next_midnight.min(evaluated_end);
+        let bucket_end = if evaluated_end_date == date {
+            evaluated_end
+        } else {
+            let next_date = date.succ_opt().ok_or_else(|| {
+                TargetError::UnrepresentableWindow("day bucket boundary is out of range".to_owned())
+            })?;
+            let next_midnight =
+                zone.resolve_local(local_midnight(next_date)?, "resolved day-bucket boundary")?;
+            if next_midnight <= cursor {
+                return Err(TargetError::InvalidWindow(
+                    "resolved day bucket does not advance".to_owned(),
+                ));
+            }
+            next_midnight.min(evaluated_end)
+        };
         buckets.push(UtcBucket {
             bucket_id: format!("{calendar_context_id}:{date}").into(),
             start: cursor,

@@ -1625,3 +1625,195 @@ fn fixture_q_representability_and_capacity() {
     );
     assert_eq!(evaluation.verdict, TargetVerdict::NotYetSatisfied);
 }
+
+// ---------------------------------------------------------------------------
+// Review regressions: version overlap, upper supported instant, month origins.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn review_no_overlap_boundaries_and_allowed_empty_slice() {
+    // Version effective from Nov 4 with a 3-day anchored origin Nov 1.
+    let adoption = utc_anchored_days(
+        "r-overlap-adopt-v1",
+        3,
+        1,
+        "2026-11-01",
+        "2026-11-04T00:00:00Z",
+    );
+    // Historical version whose exclusive end is exactly the origin midnight.
+    let historical = version(
+        "r-overlap-hist-v1",
+        UTC_CONTEXT,
+        "UTC",
+        WindowMode::Anchored,
+        PeriodKind::Days { span: 3 },
+        1,
+        "2026-10-01T00:00:00Z",
+        Some("2026-11-01T00:00:00Z"),
+        Some(AnchoredOrigin::Day {
+            local_origin: day("2026-11-01"),
+        }),
+        EffectiveStart::VersionBoundary,
+    );
+    let resolver = resolver(vec![adoption, historical]);
+
+    // Nominal [Nov 1, Nov 4) ends exactly at the version start: no overlap.
+    let error = resolver
+        .resolve(&request(
+            "r-overlap-adopt-v1",
+            "2026-11-05T00:00:00Z",
+            explicit("r-overlap-adopt-v1", UTC_CONTEXT, 0),
+        ))
+        .expect_err("a period that only touches the version start must fail");
+    assert_eq!(error.literal_name(), "unrepresentable_window");
+
+    // Nominal [Nov 1, Nov 4) starts exactly at the version's exclusive end.
+    let error = resolver
+        .resolve(&request(
+            "r-overlap-hist-v1",
+            "2026-11-05T00:00:00Z",
+            explicit("r-overlap-hist-v1", UTC_CONTEXT, 0),
+        ))
+        .expect_err("a period that only touches the version end must fail");
+    assert_eq!(error.literal_name(), "unrepresentable_window");
+
+    // Index 1 [Nov 4, Nov 7) contains the cutoff at its exact start; that
+    // otherwise-valid period keeps the allowed empty evaluated slice.
+    let window = resolver
+        .resolve(&request(
+            "r-overlap-adopt-v1",
+            "2026-11-04T00:00:00Z",
+            explicit("r-overlap-adopt-v1", UTC_CONTEXT, 1),
+        ))
+        .expect("cutoff at an otherwise valid period start resolves");
+    assert_bounds(
+        &window,
+        "2026-11-04T00:00:00Z",
+        "2026-11-07T00:00:00Z",
+        "2026-11-04T00:00:00Z",
+        "2026-11-04T00:00:00Z",
+    );
+    assert_eq!(window.capacity, 3);
+    assert!(window.buckets.is_empty());
+    assert_eq!(window.partiality, None);
+}
+
+#[test]
+fn review_upper_supported_instant_resolves() {
+    let rolling = utc_rolling_days("r-max-v1", 1, 1, "2020-01-01T00:00:00Z");
+    let rolling_policy = rolling.policy.clone();
+    let resolver = resolver(vec![rolling]);
+
+    let window = resolver
+        .resolve(&request(
+            "r-max-v1",
+            "9999-12-31T23:59:59.999999999Z",
+            WindowSelector::RollingLookback,
+        ))
+        .expect("the declared upper supported instant resolves");
+    assert_bounds(
+        &window,
+        "9999-12-30T23:59:59.999999999Z",
+        "9999-12-31T23:59:59.999999999Z",
+        "9999-12-30T23:59:59.999999999Z",
+        "9999-12-31T23:59:59.999999999Z",
+    );
+    assert_eq!(window.capacity, 2);
+    assert_eq!(window.partiality, None);
+    assert_eq!(window.buckets.len(), 2);
+    assert_eq!(
+        window.buckets[0].start,
+        ts("9999-12-30T23:59:59.999999999Z")
+    );
+    assert_eq!(window.buckets[0].end, ts("9999-12-31T00:00:00Z"));
+    assert_eq!(window.buckets[1].start, ts("9999-12-31T00:00:00Z"));
+    assert_eq!(window.buckets[1].end, ts("9999-12-31T23:59:59.999999999Z"));
+
+    let evaluation = evaluated(&rolling_policy, &window, &[], "r-max");
+    assert_eq!(
+        (evaluation.known_count, evaluation.upper_count),
+        (0, Some(0))
+    );
+    assert!(evaluation.count_exact);
+    assert_eq!(
+        (
+            evaluation.remaining_lower_bound,
+            evaluation.remaining_upper_bound
+        ),
+        (1, 1)
+    );
+    assert_eq!(evaluation.verdict, TargetVerdict::Unsatisfied);
+}
+
+#[test]
+fn review_invalid_month_origin_is_rejected() {
+    fn month_version(id: &str, month: u32) -> ResolverPolicyVersion {
+        version(
+            id,
+            UTC_CONTEXT,
+            "UTC",
+            WindowMode::Anchored,
+            PeriodKind::Month,
+            1,
+            "2020-01-01T00:00:00Z",
+            None,
+            Some(AnchoredOrigin::Month { year: 2024, month }),
+            EffectiveStart::Adoption,
+        )
+    }
+    let resolver = resolver(vec![
+        month_version("r-month0-v1", 0),
+        month_version("r-month13-v1", 13),
+    ]);
+
+    for (id, selector) in [
+        ("r-month0-v1", explicit("r-month0-v1", UTC_CONTEXT, 0)),
+        ("r-month13-v1", explicit("r-month13-v1", UTC_CONTEXT, 0)),
+    ] {
+        let error = resolver
+            .resolve(&request(id, "2024-03-01T00:00:00Z", selector))
+            .expect_err("an invalid anchored month origin must fail");
+        assert_eq!(error.literal_name(), "invalid_window", "{id}");
+    }
+
+    let error = resolver
+        .resolve(&request(
+            "r-month0-v1",
+            "2024-02-15T00:00:00Z",
+            WindowSelector::AnchoredContainingCutoff,
+        ))
+        .expect_err("containing selection must reject the invalid month origin too");
+    assert_eq!(error.literal_name(), "invalid_window");
+}
+
+#[test]
+fn review_excluded_zone_fails_closed() {
+    let excluded = version(
+        "r-excluded-v1",
+        "cal-vancouver",
+        "America/Vancouver",
+        WindowMode::Anchored,
+        PeriodKind::Days { span: 3 },
+        1,
+        "2020-01-01T00:00:00Z",
+        None,
+        Some(AnchoredOrigin::Day {
+            local_origin: day("2026-11-01"),
+        }),
+        EffectiveStart::Adoption,
+    );
+    let resolver = TargetCalendarResolver::new(
+        vec![excluded],
+        vec![context("cal-vancouver", "America/Vancouver")],
+    )
+    .expect("resolver catalog is valid");
+
+    let error = resolver
+        .resolve(&request(
+            "r-excluded-v1",
+            "2026-11-02T00:00:00Z",
+            explicit("r-excluded-v1", "cal-vancouver", 0),
+        ))
+        .expect_err("a zone omitted from the bundled payload must fail closed");
+    assert_eq!(error.literal_name(), "rules_unavailable");
+}
