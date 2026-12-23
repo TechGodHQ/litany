@@ -1,59 +1,23 @@
 {
-  "blob_count": 340,
+  "blob_count": 344,
   "boundary_rule": "ambiguous derived local boundaries resolve to the earlier UTC candidate; nonexistent derived local boundaries return nonexistent_local_boundary",
   "dependency_versions": {
     "iana-tzdata": "2026f",
-    "tz-rs": "0.7.3"
+    "tz-rs": "0.7.3",
+    "zic": "2.41"
   },
-  "excluded_zones": [
-    {
-      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
-      "zone": "America/Edmonton"
-    },
-    {
-      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
-      "zone": "America/Inuvik"
-    },
-    {
-      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
-      "zone": "America/Rainy_River"
-    },
-    {
-      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
-      "zone": "America/Vancouver"
-    },
-    {
-      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
-      "zone": "America/Winnipeg"
-    },
-    {
-      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
-      "zone": "America/Yellowknife"
-    },
-    {
-      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
-      "zone": "Canada/Central"
-    },
-    {
-      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
-      "zone": "Canada/Mountain"
-    },
-    {
-      "reason": "tz-rs 0.7.3 rejects the IANA 2026f permanent-DST footer encoding (final DST transition offset equals the fixed standard footer but the DST flag/designation differ); the zone fails closed with rules_unavailable",
-      "zone": "Canada/Pacific"
-    }
-  ],
+  "excluded_zones": [],
   "iana_release": "2026f",
   "manifest_id": "iana-tzif-2026f-main-1",
-  "payload_bytes": 214451,
+  "payload_bytes": 220412,
   "payload_path": "crates/litany-server/rules/litany-calendar-rules-2026f.bin",
-  "payload_sha256": "45731456250f62a16cbb08e4e70450a5e17cb84c7b5690087929e1b40dc83bb6",
+  "payload_sha256": "31c6136c011585204b2c5e8aec5f4e4f9acd194de43b7b1cc4972df970ad7c97",
   "resolver": {
     "name": "litany-server target_calendar",
     "version": "0.1.1"
   },
   "schema_version": 1,
-  "source": "IANA tzdata 2026f, compiled with zic from the official release; compiled zone names included (main zones plus backward links) except the excluded set, blobs deduplicated by content",
+  "source": "IANA tzdata 2026f compiled with zic 2.41 from the official release; all 597 compiled zone names included (main zones plus backward links), blobs deduplicated by content. The 588 blobs shared with the previous payload are preserved byte-for-byte; the nine formerly excluded Canadian names (America/Edmonton, America/Inuvik, America/Rainy_River, America/Vancouver, America/Winnipeg, America/Yellowknife, Canada/Central, Canada/Mountain, Canada/Pacific) were added from the same zic output with a final-transition normalization: the last transition of each distinct blob is repointed at an appended standard-flagged local time type whose designation matches the fixed footer (MST/CST/EST) at the unchanged UTC offset, because tz-rs 0.7.3 requires the footer type to equal the last transition's type; no transition time or UTC offset is changed and the footer text is unchanged",
   "supported_range": "year 0001-01-01T00:00:00Z through 9999-12-31T23:59:59.999999999Z",
-  "zone_count": 588
+  "zone_count": 597
 }
