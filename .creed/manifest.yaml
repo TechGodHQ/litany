@@ -1,0 +1,18 @@
+version: 1
+source:
+  type: layered
+  path: .creed
+  layers:
+    - name: org
+      type: git
+      remote: https://github.com/TechGodHQ/agent-context.git
+      path: .creed
+      ref: d678bf718664cd2f894279350f6a2010015c8af2
+targets:
+  - name: agents
+    enabled: true
+    output_dir: .
+skills: []
+config:
+  - name: context
+    path: config/context.md

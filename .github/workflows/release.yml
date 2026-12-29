@@ -14,7 +14,36 @@ env:
   IMAGE_NAME: techgodhq/litany
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify latest-tag guard truth table
+        run: |
+          # The image job enables the "latest" tag only when the pushed tag
+          # contains no hyphen, i.e. it is not a pre-release tag.
+          check() {
+            tag="$1"
+            expected="$2"
+            if [[ "$tag" == *-* ]]; then actual=false; else actual=true; fi
+            echo "$tag -> $actual"
+            [[ "$actual" == "$expected" ]] || {
+              echo "latest-tag guard mismatch for $tag: expected $expected, got $actual" >&2
+              exit 1
+            }
+          }
+          check v1.2.0 true
+          check v1.2.0-rc.1 false
+          check v0.1.1 true
+          check v2.0.0-beta.2 false
+      - run: cargo test --locked --workspace
+
   image:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -40,7 +69,7 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
             type=ref,event=tag
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
 
       - name: Build and push multi-arch image
         uses: docker/build-push-action@v6
