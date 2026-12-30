@@ -3,7 +3,12 @@
 //! This crate owns I/O only. Callers provide every date and timestamp; it
 //! never reads a clock.
 
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, SecondsFormat};
+use litany_core::target::{
+    CalendarContextId, CountMode, EvidenceScope, FactId, OccurrenceFact, PeriodKind,
+    PolicyVersionId, RulesManifestId, SnapshotId, TargetPeriod, TargetPolicy, Timestamp,
+    UtcInterval, WindowMode,
+};
 use litany_core::{
     most_recent_satisfied_due, next_due, next_due_for_mode, AdvanceMode, Occurrence, Recurrence,
     Task,
@@ -12,6 +17,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 const SCHEMA_V0: &str = include_str!("schema.sql");
 const MIGRATION_V2: &str = include_str!("migration_v2.sql");
+const MIGRATION_V3: &str = include_str!("migration_v3.sql");
 const SATISFIED_ONE_OFF_SQL: &str = "(tasks.recurrence_json IS NULL AND tasks.due IS NOT NULL AND EXISTS (SELECT 1 FROM occurrences WHERE occurrences.task_id = tasks.id AND occurrences.due_date = tasks.due))";
 
 #[derive(Debug)]
@@ -21,6 +27,9 @@ pub enum StoreError {
     Chrono(chrono::ParseError),
     InvalidCompletion(&'static str),
     UnrepresentableNextDue,
+    InvalidTargetPolicy(&'static str),
+    PolicyVersionExists(String),
+    EvidenceScopeExists(String),
 }
 
 impl std::fmt::Display for StoreError {
@@ -33,6 +42,11 @@ impl std::fmt::Display for StoreError {
             Self::UnrepresentableNextDue => {
                 write!(f, "recurrence has no representable next due date")
             }
+            Self::InvalidTargetPolicy(reason) => write!(f, "invalid target policy: {reason}"),
+            Self::PolicyVersionExists(id) => {
+                write!(f, "target policy version already exists: {id}")
+            }
+            Self::EvidenceScopeExists(id) => write!(f, "evidence scope already exists: {id}"),
         }
     }
 }
@@ -82,6 +96,112 @@ pub enum ArchivedFilter {
     All,
 }
 
+/// One immutable target-policy version as persisted by slice D.
+///
+/// Rows are insert-only: an edit is a new `policy_version_id`, and historical
+/// versions are never updated or deleted. `policy_id` is the stable policy
+/// identity that groups successive versions; `policy_version_id` is the
+/// immutable version identity consumed by the pure evaluator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredTargetPolicy {
+    /// Stable policy identity grouping immutable versions.
+    pub policy_id: String,
+    /// Immutable policy-version identity.
+    pub policy_version_id: PolicyVersionId,
+    /// Calendar/rules context identity bound to this version.
+    pub calendar_context_id: CalendarContextId,
+    /// IANA zone identity retained by the version.
+    pub zone_id: String,
+    /// Immutable bundled rules-manifest identity.
+    pub rules_manifest_id: RulesManifestId,
+    /// Anchored or rolling window mode.
+    pub window_mode: WindowMode,
+    /// Day span or calendar week/month/year period shape.
+    pub period_kind: PeriodKind,
+    /// Local-midnight period origin for anchored versions.
+    pub period_anchor: Option<Timestamp>,
+    /// Explicit week-start weekday (0 = Monday) for calendar-week versions.
+    pub week_start: Option<u32>,
+    /// Completion-ID or distinct-day counting.
+    pub count_mode: CountMode,
+    /// Target count `N`, 1 through 4,294,967,295.
+    pub target: u32,
+    /// Optional per-occurrence duration threshold in integer seconds.
+    pub duration_threshold_seconds: Option<u32>,
+    /// First instant at which this version is effective.
+    pub effective_start: Timestamp,
+    /// Exclusive instant at which this version stops being effective.
+    pub effective_end: Option<Timestamp>,
+    /// Store-supplied record timestamp.
+    pub created_at: NaiveDateTime,
+}
+
+impl StoredTargetPolicy {
+    /// The data-only core policy view consumed by `litany_core::evaluate`.
+    /// Resolver-owned origin fields (`period_anchor`, `week_start`) stay in the
+    /// stored record because the pure evaluator consumes already-resolved UTC
+    /// bounds.
+    pub fn target_policy(&self) -> TargetPolicy {
+        TargetPolicy {
+            policy_version_id: self.policy_version_id.clone(),
+            calendar_context_id: self.calendar_context_id.clone(),
+            zone_id: self.zone_id.clone(),
+            rules_manifest_id: self.rules_manifest_id.clone(),
+            count_mode: self.count_mode,
+            target: self.target,
+            period: TargetPeriod {
+                mode: self.window_mode,
+                kind: self.period_kind,
+            },
+            duration_threshold_seconds: self.duration_threshold_seconds,
+            effective_start: self.effective_start,
+            effective_end: self.effective_end,
+        }
+    }
+}
+
+/// One persisted qualification-evidence scope bound to an immutable policy
+/// version and calendar context. Scopes are insert-only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceScopeRecord {
+    /// Caller-supplied stable scope name.
+    pub scope_id: String,
+    /// Policy version this evidence was recorded for.
+    pub policy_version_id: PolicyVersionId,
+    /// Calendar context this evidence was recorded for.
+    pub calendar_context_id: CalendarContextId,
+    /// Actually covered UTC intervals.
+    pub covered: Vec<UtcInterval>,
+    /// Exclusive completeness watermark.
+    pub complete_through: Timestamp,
+    /// Explicit uncovered gaps.
+    pub gaps: Vec<UtcInterval>,
+    /// Store-supplied record timestamp.
+    pub created_at: NaiveDateTime,
+}
+
+/// One persisted occurrence together with its optional duration evidence.
+#[derive(Debug, Clone)]
+pub struct OccurrenceEvidence {
+    /// The stored occurrence row.
+    pub occurrence: Occurrence,
+    /// Known duration in whole seconds; `None` means genuinely unknown.
+    pub duration_seconds: Option<u32>,
+}
+
+/// A read-only snapshot of occurrence facts plus their evidence scope, ready
+/// for `litany_core::evaluate`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetFactSnapshot {
+    /// Content-derived snapshot identity bound to facts, coverage, policy
+    /// version and calendar context.
+    pub snapshot_id: SnapshotId,
+    /// All stored occurrence facts in stable ID order.
+    pub facts: Vec<OccurrenceFact>,
+    /// The stored evidence scope with the derived snapshot identity.
+    pub evidence: EvidenceScope,
+}
+
 impl Store {
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
         let mut store = Self {
@@ -111,7 +231,7 @@ impl Store {
         let mut version: u32 = self
             .connection
             .pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 2 {
+        if version > 3 {
             return Err(StoreError::InvalidCompletion(
                 "database schema is newer than this store",
             ));
@@ -127,6 +247,13 @@ impl Store {
             let tx = self.connection.transaction()?;
             tx.execute_batch(MIGRATION_V2)?;
             tx.pragma_update(None, "user_version", 2)?;
+            tx.commit()?;
+            version = 2;
+        }
+        if version == 2 {
+            let tx = self.connection.transaction()?;
+            tx.execute_batch(MIGRATION_V3)?;
+            tx.pragma_update(None, "user_version", 3)?;
             tx.commit()?;
         }
         Ok(())
@@ -264,6 +391,21 @@ impl Store {
         due_date: NaiveDate,
         completed_at: NaiveDateTime,
     ) -> Result<Occurrence> {
+        self.record_occurrence_with_duration(task_id, due_date, completed_at, None)
+    }
+
+    /// Records a completion with optional per-occurrence duration evidence.
+    /// `None` persists a genuinely unknown duration as NULL (never zero); a
+    /// known zero is persisted as `Some(0)`. Completion validation, due-date
+    /// attribution and recurrence advancement match [`Store::record_occurrence`]
+    /// exactly.
+    pub fn record_occurrence_with_duration(
+        &mut self,
+        task_id: i64,
+        due_date: NaiveDate,
+        completed_at: NaiveDateTime,
+        duration_seconds: Option<u32>,
+    ) -> Result<Occurrence> {
         let tx = self.connection.transaction()?;
         let task = task_in_transaction(&tx, task_id)?
             .ok_or(StoreError::InvalidCompletion("task does not exist"))?;
@@ -320,11 +462,12 @@ impl Store {
         };
 
         tx.execute(
-            "INSERT INTO occurrences (task_id, due_date, completed_at) VALUES (?1, ?2, ?3)",
+            "INSERT INTO occurrences (task_id, due_date, completed_at, duration_seconds) VALUES (?1, ?2, ?3, ?4)",
             params![
                 task_id,
                 recorded_due.to_string(),
-                timestamp_text(completed_at)
+                timestamp_text(completed_at),
+                duration_seconds
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -341,6 +484,177 @@ impl Store {
             due_date: recorded_due,
             completed_at,
         })
+    }
+
+    /// Inserts one immutable target-policy version. An edit is a new version
+    /// row; an existing historical version is never updated or deleted.
+    pub fn create_target_policy_version(&mut self, version: &StoredTargetPolicy) -> Result<()> {
+        validate_target_policy(version)?;
+        let tx = self.connection.transaction()?;
+        if policy_version_in_transaction(&tx, &version.policy_version_id)?.is_some() {
+            return Err(StoreError::PolicyVersionExists(
+                version.policy_version_id.to_string(),
+            ));
+        }
+        tx.execute(
+            "INSERT INTO target_policy_versions (policy_id, policy_version_id, calendar_context_id, zone_id, rules_manifest_id, window_mode, period_kind, period_span_days, period_anchor, week_start, count_mode, target_count, duration_threshold_seconds, effective_start, effective_end, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                version.policy_id,
+                version.policy_version_id.as_str(),
+                version.calendar_context_id.as_str(),
+                version.zone_id,
+                version.rules_manifest_id.as_str(),
+                window_mode_text(version.window_mode),
+                period_kind_text(version.period_kind),
+                period_span(version.period_kind),
+                version.period_anchor.map(instant_text),
+                version.week_start,
+                count_mode_text(version.count_mode),
+                version.target,
+                version.duration_threshold_seconds,
+                instant_text(version.effective_start),
+                version.effective_end.map(instant_text),
+                timestamp_text(version.created_at)
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Reads one immutable target-policy version by its exact identity.
+    pub fn target_policy_version(
+        &self,
+        policy_version_id: &PolicyVersionId,
+    ) -> Result<Option<StoredTargetPolicy>> {
+        self.connection
+            .query_row(
+                "SELECT policy_id, policy_version_id, calendar_context_id, zone_id, rules_manifest_id, window_mode, period_kind, period_span_days, period_anchor, week_start, count_mode, target_count, duration_threshold_seconds, effective_start, effective_end, created_at FROM target_policy_versions WHERE policy_version_id=?1",
+                [policy_version_id.as_str()],
+                stored_target_policy_from_row,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Lists immutable target-policy versions, optionally restricted to one
+    /// stable policy identity, ordered by policy and effective start.
+    pub fn target_policy_versions(
+        &self,
+        policy_id: Option<&str>,
+    ) -> Result<Vec<StoredTargetPolicy>> {
+        const COLUMNS: &str = "policy_id, policy_version_id, calendar_context_id, zone_id, rules_manifest_id, window_mode, period_kind, period_span_days, period_anchor, week_start, count_mode, target_count, duration_threshold_seconds, effective_start, effective_end, created_at";
+        let mut versions = Vec::new();
+        match policy_id {
+            Some(policy_id) => {
+                let mut statement = self.connection.prepare(&format!(
+                    "SELECT {COLUMNS} FROM target_policy_versions WHERE policy_id=?1 ORDER BY effective_start, id"
+                ))?;
+                let rows = statement.query_map([policy_id], stored_target_policy_from_row)?;
+                for row in rows {
+                    versions.push(row?);
+                }
+            }
+            None => {
+                let mut statement = self.connection.prepare(&format!(
+                    "SELECT {COLUMNS} FROM target_policy_versions ORDER BY policy_id, effective_start, id"
+                ))?;
+                let rows = statement.query_map([], stored_target_policy_from_row)?;
+                for row in rows {
+                    versions.push(row?);
+                }
+            }
+        }
+        Ok(versions)
+    }
+
+    /// Records one immutable qualification-evidence scope for an existing
+    /// policy version. The scope's calendar context must match the version.
+    pub fn create_evidence_scope(&mut self, scope: &EvidenceScopeRecord) -> Result<()> {
+        let tx = self.connection.transaction()?;
+        if evidence_scope_in_transaction(&tx, &scope.scope_id)?.is_some() {
+            return Err(StoreError::EvidenceScopeExists(scope.scope_id.clone()));
+        }
+        let policy = policy_version_in_transaction(&tx, &scope.policy_version_id)?.ok_or(
+            StoreError::InvalidTargetPolicy(
+                "evidence scope requires an existing target policy version",
+            ),
+        )?;
+        if policy.calendar_context_id != scope.calendar_context_id {
+            return Err(StoreError::InvalidTargetPolicy(
+                "evidence scope calendar context must match its policy version",
+            ));
+        }
+        tx.execute(
+            "INSERT INTO target_evidence_scopes (scope_id, policy_version_id, calendar_context_id, covered_json, complete_through, gaps_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                scope.scope_id,
+                scope.policy_version_id.as_str(),
+                scope.calendar_context_id.as_str(),
+                serde_json::to_string(&scope.covered)?,
+                instant_text(scope.complete_through),
+                serde_json::to_string(&scope.gaps)?,
+                timestamp_text(scope.created_at)
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Reads one recorded qualification-evidence scope by its stable name.
+    pub fn evidence_scope(&self, scope_id: &str) -> Result<Option<EvidenceScopeRecord>> {
+        self.connection
+            .query_row(
+                "SELECT scope_id, policy_version_id, calendar_context_id, covered_json, complete_through, gaps_json, created_at FROM target_evidence_scopes WHERE scope_id=?1",
+                [scope_id],
+                evidence_scope_record_from_row,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Reads one task's occurrences together with their optional duration
+    /// evidence, ordered by due date and id.
+    pub fn occurrences_with_evidence(&self, task_id: i64) -> Result<Vec<OccurrenceEvidence>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, task_id, due_date, completed_at, duration_seconds FROM occurrences WHERE task_id=?1 ORDER BY due_date, id",
+        )?;
+        let rows = statement.query_map([task_id], occurrence_evidence_from_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Reads occurrence facts plus one recorded evidence scope as a read-only
+    /// evaluation snapshot. The snapshot identity is derived from the exact
+    /// facts, coverage, policy version and calendar context, so adding a
+    /// backdated fact changes the identity. No row is written.
+    pub fn read_target_snapshot(&self, scope_id: &str) -> Result<Option<TargetFactSnapshot>> {
+        let Some(scope) = self.evidence_scope(scope_id)? else {
+            return Ok(None);
+        };
+        let mut statement = self.connection.prepare(
+            "SELECT id, task_id, completed_at, duration_seconds FROM occurrences ORDER BY id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(OccurrenceFact {
+                id: FactId::new(row.get::<_, i64>(0)?.to_string()),
+                task_id: row.get(1)?,
+                completed_at: parse_instant(row.get(2)?)?,
+                duration_seconds: row.get(3)?,
+            })
+        })?;
+        let facts = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+        let snapshot_id = target_snapshot_id(&scope, &facts);
+        let evidence = EvidenceScope {
+            snapshot_id: snapshot_id.clone(),
+            covered: scope.covered.clone(),
+            complete_through: scope.complete_through,
+            gaps: scope.gaps.clone(),
+        };
+        Ok(Some(TargetFactSnapshot {
+            snapshot_id,
+            facts,
+            evidence,
+        }))
     }
 
     /// Fetch a task by its stable ID, including archived tasks.
@@ -461,6 +775,272 @@ fn occurrence_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Occurrence> 
             .parse::<NaiveDateTime>()
             .map_err(conversion_error)?,
     })
+}
+
+fn occurrence_evidence_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OccurrenceEvidence> {
+    Ok(OccurrenceEvidence {
+        occurrence: occurrence_from_row(row)?,
+        duration_seconds: row.get(4)?,
+    })
+}
+
+fn instant_text(timestamp: Timestamp) -> String {
+    timestamp
+        .naive_utc()
+        .format("%Y-%m-%dT%H:%M:%S%.f")
+        .to_string()
+}
+
+fn parse_instant(text: String) -> rusqlite::Result<Timestamp> {
+    text.parse::<NaiveDateTime>()
+        .map(|value| value.and_utc())
+        .map_err(conversion_error)
+}
+
+fn invalid_text(message: &'static str) -> rusqlite::Error {
+    conversion_error(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        message,
+    ))
+}
+
+fn window_mode_text(mode: WindowMode) -> &'static str {
+    match mode {
+        WindowMode::Anchored => "anchored",
+        WindowMode::Rolling => "rolling",
+    }
+}
+
+fn window_mode_from_text(value: String) -> rusqlite::Result<WindowMode> {
+    match value.as_str() {
+        "anchored" => Ok(WindowMode::Anchored),
+        "rolling" => Ok(WindowMode::Rolling),
+        _ => Err(invalid_text("invalid target window mode")),
+    }
+}
+
+fn count_mode_text(mode: CountMode) -> &'static str {
+    match mode {
+        CountMode::Completion => "completion",
+        CountMode::DistinctDay => "distinct_day",
+    }
+}
+
+fn count_mode_from_text(value: String) -> rusqlite::Result<CountMode> {
+    match value.as_str() {
+        "completion" => Ok(CountMode::Completion),
+        "distinct_day" => Ok(CountMode::DistinctDay),
+        _ => Err(invalid_text("invalid target count mode")),
+    }
+}
+
+fn period_kind_text(kind: PeriodKind) -> &'static str {
+    match kind {
+        PeriodKind::Days { .. } => "days",
+        PeriodKind::Week => "week",
+        PeriodKind::Month => "month",
+        PeriodKind::Year => "year",
+    }
+}
+
+fn period_span(kind: PeriodKind) -> Option<u32> {
+    match kind {
+        PeriodKind::Days { span } => Some(span),
+        _ => None,
+    }
+}
+
+fn period_kind_from_text(kind: String, span: Option<u32>) -> rusqlite::Result<PeriodKind> {
+    match kind.as_str() {
+        "days" => span
+            .map(|span| PeriodKind::Days { span })
+            .ok_or_else(|| invalid_text("day periods require a positive day span")),
+        "week" => Ok(PeriodKind::Week),
+        "month" => Ok(PeriodKind::Month),
+        "year" => Ok(PeriodKind::Year),
+        _ => Err(invalid_text("invalid target period kind")),
+    }
+}
+
+fn stored_target_policy_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredTargetPolicy> {
+    let period_anchor: Option<String> = row.get(8)?;
+    let effective_end: Option<String> = row.get(14)?;
+    Ok(StoredTargetPolicy {
+        policy_id: row.get(0)?,
+        policy_version_id: PolicyVersionId::new(row.get::<_, String>(1)?),
+        calendar_context_id: CalendarContextId::new(row.get::<_, String>(2)?),
+        zone_id: row.get(3)?,
+        rules_manifest_id: RulesManifestId::new(row.get::<_, String>(4)?),
+        window_mode: window_mode_from_text(row.get(5)?)?,
+        period_kind: period_kind_from_text(row.get(6)?, row.get(7)?)?,
+        period_anchor: period_anchor.map(parse_instant).transpose()?,
+        week_start: row.get(9)?,
+        count_mode: count_mode_from_text(row.get(10)?)?,
+        target: row.get(11)?,
+        duration_threshold_seconds: row.get(12)?,
+        effective_start: parse_instant(row.get(13)?)?,
+        effective_end: effective_end.map(parse_instant).transpose()?,
+        created_at: row
+            .get::<_, String>(15)?
+            .parse::<NaiveDateTime>()
+            .map_err(conversion_error)?,
+    })
+}
+
+fn evidence_scope_record_from_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<EvidenceScopeRecord> {
+    Ok(EvidenceScopeRecord {
+        scope_id: row.get(0)?,
+        policy_version_id: PolicyVersionId::new(row.get::<_, String>(1)?),
+        calendar_context_id: CalendarContextId::new(row.get::<_, String>(2)?),
+        covered: serde_json::from_str(&row.get::<_, String>(3)?).map_err(conversion_error)?,
+        complete_through: parse_instant(row.get(4)?)?,
+        gaps: serde_json::from_str(&row.get::<_, String>(5)?).map_err(conversion_error)?,
+        created_at: row
+            .get::<_, String>(6)?
+            .parse::<NaiveDateTime>()
+            .map_err(conversion_error)?,
+    })
+}
+
+fn policy_version_in_transaction(
+    transaction: &Transaction<'_>,
+    policy_version_id: &PolicyVersionId,
+) -> Result<Option<StoredTargetPolicy>> {
+    transaction
+        .query_row(
+            "SELECT policy_id, policy_version_id, calendar_context_id, zone_id, rules_manifest_id, window_mode, period_kind, period_span_days, period_anchor, week_start, count_mode, target_count, duration_threshold_seconds, effective_start, effective_end, created_at FROM target_policy_versions WHERE policy_version_id=?1",
+            [policy_version_id.as_str()],
+            stored_target_policy_from_row,
+        )
+        .optional()
+        .map_err(Into::into)
+}
+
+fn evidence_scope_in_transaction(
+    transaction: &Transaction<'_>,
+    scope_id: &str,
+) -> Result<Option<EvidenceScopeRecord>> {
+    transaction
+        .query_row(
+            "SELECT scope_id, policy_version_id, calendar_context_id, covered_json, complete_through, gaps_json, created_at FROM target_evidence_scopes WHERE scope_id=?1",
+            [scope_id],
+            evidence_scope_record_from_row,
+        )
+        .optional()
+        .map_err(Into::into)
+}
+
+fn validate_target_policy(version: &StoredTargetPolicy) -> Result<()> {
+    if version.policy_id.trim().is_empty() || version.policy_version_id.as_str().is_empty() {
+        return Err(StoreError::InvalidTargetPolicy(
+            "policy identity and version identity must not be empty",
+        ));
+    }
+    if version.calendar_context_id.as_str().is_empty() {
+        return Err(StoreError::InvalidTargetPolicy(
+            "calendar context identity must not be empty",
+        ));
+    }
+    if version.target == 0 {
+        return Err(StoreError::InvalidTargetPolicy(
+            "target must be within 1..=4294967295",
+        ));
+    }
+    if let PeriodKind::Days { span } = version.period_kind {
+        if span == 0 {
+            return Err(StoreError::InvalidTargetPolicy(
+                "day span must be within 1..=4294967295",
+            ));
+        }
+    }
+    if version.period_kind == PeriodKind::Week && version.week_start.is_none() {
+        return Err(StoreError::InvalidTargetPolicy(
+            "calendar-week policies require an explicit week start",
+        ));
+    }
+    if version.week_start.is_some_and(|week_start| week_start > 6) {
+        return Err(StoreError::InvalidTargetPolicy(
+            "week start must be within 0..=6",
+        ));
+    }
+    if version.window_mode == WindowMode::Anchored && version.period_anchor.is_none() {
+        return Err(StoreError::InvalidTargetPolicy(
+            "anchored policies require a period anchor",
+        ));
+    }
+    if version.window_mode == WindowMode::Rolling && version.period_anchor.is_some() {
+        return Err(StoreError::InvalidTargetPolicy(
+            "rolling policies carry no period anchor",
+        ));
+    }
+    if let Some(end) = version.effective_end {
+        if end <= version.effective_start {
+            return Err(StoreError::InvalidTargetPolicy(
+                "effective interval must be positive",
+            ));
+        }
+    }
+    for timestamp in std::iter::once(version.effective_start).chain(version.effective_end) {
+        if !(1..=9999).contains(&timestamp.year()) {
+            return Err(StoreError::InvalidTargetPolicy(
+                "timestamps must be within years 0001-9999",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn push_field(buffer: &mut String, value: &str) {
+    buffer.push_str(value);
+    buffer.push('\u{1f}');
+}
+
+fn instant_rfc3339(timestamp: Timestamp) -> String {
+    timestamp.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+}
+
+/// Deterministic content identity for one evaluation snapshot. It binds the
+/// exact occurrence facts, coverage, policy-version identity and calendar
+/// context, so a backdated fact yields a different snapshot identity.
+fn target_snapshot_id(scope: &EvidenceScopeRecord, facts: &[OccurrenceFact]) -> SnapshotId {
+    let mut canonical = String::new();
+    push_field(&mut canonical, "litany-target-snapshot-v1");
+    push_field(&mut canonical, scope.policy_version_id.as_str());
+    push_field(&mut canonical, scope.calendar_context_id.as_str());
+    push_field(&mut canonical, &instant_rfc3339(scope.complete_through));
+    for interval in &scope.covered {
+        push_field(&mut canonical, &instant_rfc3339(interval.start));
+        push_field(&mut canonical, &instant_rfc3339(interval.end));
+    }
+    push_field(&mut canonical, "gaps");
+    for gap in &scope.gaps {
+        push_field(&mut canonical, &instant_rfc3339(gap.start));
+        push_field(&mut canonical, &instant_rfc3339(gap.end));
+    }
+    push_field(&mut canonical, "facts");
+    for fact in facts {
+        push_field(&mut canonical, fact.id.as_str());
+        push_field(&mut canonical, &fact.task_id.to_string());
+        push_field(&mut canonical, &instant_rfc3339(fact.completed_at));
+        match fact.duration_seconds {
+            Some(duration) => push_field(&mut canonical, &duration.to_string()),
+            None => push_field(&mut canonical, "unknown"),
+        }
+    }
+    SnapshotId::new(format!("snap-{:032x}", fnv1a_128(canonical.as_bytes())))
+}
+
+fn fnv1a_128(bytes: &[u8]) -> u128 {
+    const OFFSET_BASIS: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    let mut hash = OFFSET_BASIS;
+    for byte in bytes {
+        hash ^= u128::from(*byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash
 }
 
 #[cfg(test)]
@@ -1003,7 +1583,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_v2_preserves_legacy_rows_with_stacking_anchor_defaults() {
+    fn migration_applies_v3_and_preserves_legacy_rows_with_stacking_anchor_defaults() {
         let connection = Connection::open_in_memory().unwrap();
         connection.execute_batch(SCHEMA_V0).unwrap();
         connection.execute(
@@ -1022,7 +1602,7 @@ mod tests {
             .connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         let legacy = store.get_task(7).unwrap().unwrap();
         assert!(!legacy.collapse);
         assert_eq!(legacy.advance, AdvanceMode::Anchor);
