@@ -34,6 +34,86 @@ pub const GENERATED_ROUTES: &[GeneratedRoute] = &[
     GeneratedRoute { name: "task_streak", method: "GET", path: "/tasks/{task_id}/streak" },
 ];
 
+/// Declared input names for one generated operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GeneratedInputNames {
+    pub name: &'static str,
+    pub path: &'static [&'static str],
+    pub query: &'static [&'static str],
+    pub body: &'static [&'static str],
+}
+
+/// Every generated HTTP operation and the inputs it declares.
+pub const GENERATED_INPUT_NAMES: &[GeneratedInputNames] = &[
+    GeneratedInputNames { name: "task_create", path: &[], query: &[], body: &["name", "due", "recurrence", "anchor", "collapse", "advance", "created_at"] },
+    GeneratedInputNames { name: "task_update", path: &["task_id"], query: &[], body: &["name", "due", "recurrence", "anchor", "collapse", "advance"] },
+    GeneratedInputNames { name: "task_archive", path: &["task_id"], query: &[], body: &[] },
+    GeneratedInputNames { name: "task_get", path: &["task_id"], query: &[], body: &[] },
+    GeneratedInputNames { name: "task_unarchive", path: &["task_id"], query: &[], body: &[] },
+    GeneratedInputNames { name: "task_list", path: &[], query: &["due_before", "recurring", "satisfied", "archived", "q"], body: &[] },
+    GeneratedInputNames { name: "task_complete", path: &["task_id"], query: &[], body: &["at"] },
+    GeneratedInputNames { name: "tasks_due", path: &[], query: &["as_of"], body: &[] },
+    GeneratedInputNames { name: "task_history", path: &["task_id"], query: &[], body: &[] },
+    GeneratedInputNames { name: "task_streak", path: &["task_id"], query: &["as_of"], body: &[] },
+];
+
+/// Look up the declared input names for one operation.
+#[must_use]
+pub fn declared_input_names(operation: &str) -> Option<GeneratedInputNames> {
+    GENERATED_INPUT_NAMES
+        .iter()
+        .copied()
+        .find(|names| names.name == operation)
+}
+
+fn undeclared_input_response(
+    names: &GeneratedInputNames,
+    location: &str,
+    key: &str,
+) -> Response {
+    let declared = match location {
+        "query" => names.query,
+        _ => names.body,
+    };
+    let body = serde_json::json!({
+        "error": "undeclared input",
+        "operation": names.name,
+        "location": location,
+        "key": key,
+        "declared": declared,
+    });
+    Response::builder()
+        .status(400)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .expect("generated undeclared-input response is valid")
+}
+
+/// Reject the first undeclared query key with a 400 naming the
+/// operation, the key and the declared names.
+pub fn reject_undeclared_query(
+    names: &GeneratedInputNames,
+    query: &BTreeMap<String, String>,
+) -> Option<Response> {
+    query
+        .keys()
+        .find(|key| !names.query.contains(&key.as_str()))
+        .map(|key| undeclared_input_response(names, "query", key))
+}
+
+/// Reject the first undeclared top-level body key with a 400 naming
+/// the operation, the key and the declared names.
+pub fn reject_undeclared_body(
+    names: &GeneratedInputNames,
+    body: &Value,
+) -> Option<Response> {
+    let object = body.as_object()?;
+    object
+        .keys()
+        .find(|key| !names.body.contains(&key.as_str()))
+        .map(|key| undeclared_input_response(names, "body", key))
+}
+
 pub fn generated_router() -> Router<crate::AppState> {
     Router::new()
         .route("/tasks", post(task_create))
@@ -50,14 +130,22 @@ pub fn generated_router() -> Router<crate::AppState> {
 
 async fn task_create(
     State(state): State<crate::AppState>,
+    Query(query): Query<BTreeMap<String, String>>,
     Json(body): Json<Value>,
 ) -> Response {
+    let input_names = declared_input_names("task_create").expect("generated operation input names are present");
+    if let Some(response) = reject_undeclared_query(&input_names, &query) {
+        return response;
+    }
+    if let Some(response) = reject_undeclared_body(&input_names, &body) {
+        return response;
+    }
     crate::execute_operation_http(
         &state,
         "task_create",
         GeneratedOperationInput {
             path: BTreeMap::new(),
-            query: BTreeMap::new(),
+            query,
             body,
         },
     )
@@ -67,14 +155,22 @@ async fn task_create(
 async fn task_update(
     State(state): State<crate::AppState>,
     Path(path): Path<BTreeMap<String, String>>,
+    Query(query): Query<BTreeMap<String, String>>,
     Json(body): Json<Value>,
 ) -> Response {
+    let input_names = declared_input_names("task_update").expect("generated operation input names are present");
+    if let Some(response) = reject_undeclared_query(&input_names, &query) {
+        return response;
+    }
+    if let Some(response) = reject_undeclared_body(&input_names, &body) {
+        return response;
+    }
     crate::execute_operation_http(
         &state,
         "task_update",
         GeneratedOperationInput {
             path,
-            query: BTreeMap::new(),
+            query,
             body,
         },
     )
@@ -84,13 +180,18 @@ async fn task_update(
 async fn task_archive(
     State(state): State<crate::AppState>,
     Path(path): Path<BTreeMap<String, String>>,
+    Query(query): Query<BTreeMap<String, String>>,
 ) -> Response {
+    let input_names = declared_input_names("task_archive").expect("generated operation input names are present");
+    if let Some(response) = reject_undeclared_query(&input_names, &query) {
+        return response;
+    }
     crate::execute_operation_http(
         &state,
         "task_archive",
         GeneratedOperationInput {
             path,
-            query: BTreeMap::new(),
+            query,
             body: Value::Null,
         },
     )
@@ -100,13 +201,18 @@ async fn task_archive(
 async fn task_get(
     State(state): State<crate::AppState>,
     Path(path): Path<BTreeMap<String, String>>,
+    Query(query): Query<BTreeMap<String, String>>,
 ) -> Response {
+    let input_names = declared_input_names("task_get").expect("generated operation input names are present");
+    if let Some(response) = reject_undeclared_query(&input_names, &query) {
+        return response;
+    }
     crate::execute_operation_http(
         &state,
         "task_get",
         GeneratedOperationInput {
             path,
-            query: BTreeMap::new(),
+            query,
             body: Value::Null,
         },
     )
@@ -116,13 +222,18 @@ async fn task_get(
 async fn task_unarchive(
     State(state): State<crate::AppState>,
     Path(path): Path<BTreeMap<String, String>>,
+    Query(query): Query<BTreeMap<String, String>>,
 ) -> Response {
+    let input_names = declared_input_names("task_unarchive").expect("generated operation input names are present");
+    if let Some(response) = reject_undeclared_query(&input_names, &query) {
+        return response;
+    }
     crate::execute_operation_http(
         &state,
         "task_unarchive",
         GeneratedOperationInput {
             path,
-            query: BTreeMap::new(),
+            query,
             body: Value::Null,
         },
     )
@@ -133,6 +244,10 @@ async fn task_list(
     State(state): State<crate::AppState>,
     Query(query): Query<BTreeMap<String, String>>,
 ) -> Response {
+    let input_names = declared_input_names("task_list").expect("generated operation input names are present");
+    if let Some(response) = reject_undeclared_query(&input_names, &query) {
+        return response;
+    }
     crate::execute_operation_http(
         &state,
         "task_list",
@@ -148,14 +263,22 @@ async fn task_list(
 async fn task_complete(
     State(state): State<crate::AppState>,
     Path(path): Path<BTreeMap<String, String>>,
+    Query(query): Query<BTreeMap<String, String>>,
     Json(body): Json<Value>,
 ) -> Response {
+    let input_names = declared_input_names("task_complete").expect("generated operation input names are present");
+    if let Some(response) = reject_undeclared_query(&input_names, &query) {
+        return response;
+    }
+    if let Some(response) = reject_undeclared_body(&input_names, &body) {
+        return response;
+    }
     crate::execute_operation_http(
         &state,
         "task_complete",
         GeneratedOperationInput {
             path,
-            query: BTreeMap::new(),
+            query,
             body,
         },
     )
@@ -166,6 +289,10 @@ async fn tasks_due(
     State(state): State<crate::AppState>,
     Query(query): Query<BTreeMap<String, String>>,
 ) -> Response {
+    let input_names = declared_input_names("tasks_due").expect("generated operation input names are present");
+    if let Some(response) = reject_undeclared_query(&input_names, &query) {
+        return response;
+    }
     crate::execute_operation_http(
         &state,
         "tasks_due",
@@ -181,13 +308,18 @@ async fn tasks_due(
 async fn task_history(
     State(state): State<crate::AppState>,
     Path(path): Path<BTreeMap<String, String>>,
+    Query(query): Query<BTreeMap<String, String>>,
 ) -> Response {
+    let input_names = declared_input_names("task_history").expect("generated operation input names are present");
+    if let Some(response) = reject_undeclared_query(&input_names, &query) {
+        return response;
+    }
     crate::execute_operation_http(
         &state,
         "task_history",
         GeneratedOperationInput {
             path,
-            query: BTreeMap::new(),
+            query,
             body: Value::Null,
         },
     )
@@ -199,6 +331,10 @@ async fn task_streak(
     Path(path): Path<BTreeMap<String, String>>,
     Query(query): Query<BTreeMap<String, String>>,
 ) -> Response {
+    let input_names = declared_input_names("task_streak").expect("generated operation input names are present");
+    if let Some(response) = reject_undeclared_query(&input_names, &query) {
+        return response;
+    }
     crate::execute_operation_http(
         &state,
         "task_streak",
