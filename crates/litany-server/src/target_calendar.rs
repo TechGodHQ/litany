@@ -140,6 +140,39 @@ impl RulesBundle {
     fn zone(&self, zone_id: &str) -> Option<&tz::TimeZone> {
         self.zones.get(zone_id)
     }
+
+    /// Resolve one UTC instant to its local date in the retained zone, using
+    /// only the bundled immutable rules.
+    ///
+    /// The anchored-policy dispatch uses this to turn a policy version's
+    /// `period_anchor` instant into the local-midnight origin date the
+    /// contract defines; it never derives the date from the UTC instant
+    /// directly. Fails closed when the retained manifest identity is not the
+    /// bundled manifest or the zone is absent; host rules are never
+    /// substituted.
+    pub fn local_date(
+        &self,
+        zone_id: &str,
+        rules_manifest_id: &RulesManifestId,
+        instant: Timestamp,
+    ) -> Result<NaiveDate, TargetError> {
+        if rules_manifest_id.as_str() != self.manifest.manifest_id {
+            return Err(TargetError::RulesUnavailable(format!(
+                "retained rules manifest {rules_manifest_id} is not bundled"
+            )));
+        }
+        let time_zone = self.zone(zone_id).ok_or_else(|| {
+            TargetError::RulesUnavailable(format!(
+                "zone {zone_id} is not present in bundled rules manifest {}",
+                self.manifest.manifest_id
+            ))
+        })?;
+        let zone = ZoneRules {
+            zone_id,
+            time_zone: Some(time_zone),
+        };
+        Ok(zone.local_datetime(instant)?.date())
+    }
 }
 
 fn parse_payload(

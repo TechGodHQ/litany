@@ -26,6 +26,8 @@ pub enum GeneratedCommand {
     TaskHistory(TaskHistoryArgs),
     /// Derive current and best recurrence streaks for a task at an explicit UTC date.
     TaskStreak(TaskStreakArgs),
+    /// Read the explainable target-progress projection for one immutable policy version at an explicit UTC cutoff.
+    TargetProgress(TargetProgressArgs),
 }
 
 impl GeneratedCommand {
@@ -41,6 +43,7 @@ impl GeneratedCommand {
             Self::TasksDue(_) => "tasks_due",
             Self::TaskHistory(_) => "task_history",
             Self::TaskStreak(_) => "task_streak",
+            Self::TargetProgress(_) => "target_progress",
         }
     }
 
@@ -56,6 +59,7 @@ impl GeneratedCommand {
             Self::TasksDue(args) => serde_json::json!({"as_of": args.as_of.clone()}),
             Self::TaskHistory(args) => serde_json::json!({"task_id": args.task_id.clone()}),
             Self::TaskStreak(args) => serde_json::json!({"task_id": args.task_id.clone(), "as_of": args.as_of.clone()}),
+            Self::TargetProgress(args) => serde_json::json!({"task_id": args.task_id.clone(), "as_of": args.as_of.clone(), "policy_version_id": args.policy_version_id.clone(), "window_selector": args.window_selector.clone(), "period_index": args.period_index.clone(), "calendar_context_id": args.calendar_context_id.clone(), "evidence_scope_id": args.evidence_scope_id.clone()}),
         }
     }
 }
@@ -175,4 +179,28 @@ pub struct TaskStreakArgs {
     /// UTC date for current streak evaluation
     #[arg(long)]
     pub as_of: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Args)]
+pub struct TargetProgressArgs {
+    /// Stable task ID
+    pub task_id: String,
+    /// Caller-supplied UTC cutoff instant (RFC3339 without offset)
+    #[arg(long)]
+    pub as_of: String,
+    /// Immutable target-policy version identity
+    #[arg(long)]
+    pub policy_version_id: String,
+    /// One of anchored_containing_cutoff, anchored_period, rolling_lookback
+    #[arg(long)]
+    pub window_selector: String,
+    /// Required exactly when window_selector is anchored_period; negative indices allowed when representable
+    #[arg(long)]
+    pub period_index: Option<String>,
+    /// Calendar-context identity an explicit index binds to
+    #[arg(long)]
+    pub calendar_context_id: String,
+    /// Recorded evidence-scope name supplying the snapshot facts and coverage; must belong to the selected policy version and calendar context
+    #[arg(long)]
+    pub evidence_scope_id: String,
 }

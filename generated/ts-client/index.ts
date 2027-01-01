@@ -21,6 +21,9 @@ export type Occurrence = Record<string, unknown>;
 /** Opaque domain model `Streak`; refine this alias in the consumer. */
 export type Streak = Record<string, unknown>;
 
+/** Opaque domain model `TargetProgress`; refine this alias in the consumer. */
+export type TargetProgress = Record<string, unknown>;
+
 /** Opaque domain model `Task`; refine this alias in the consumer. */
 export type Task = Record<string, unknown>;
 
@@ -144,6 +147,20 @@ export interface TaskStreakParams {
 
 /** Result type declared as `Streak`. */
 export type TaskStreakResult = Streak;
+
+/** Read the explainable target-progress projection for one immutable policy version at an explicit UTC cutoff. */
+export interface TargetProgressParams {
+  task_id: string;
+  as_of: string;
+  policy_version_id: string;
+  window_selector: string;
+  period_index?: string;
+  calendar_context_id: string;
+  evidence_scope_id: string;
+}
+
+/** Result type declared as `TargetProgress`. */
+export type TargetProgressResult = TargetProgress;
 
 /** Typed fetch client for the operations declared by this project. */
 export class LitanyClient {
@@ -272,6 +289,32 @@ export class LitanyClient {
     const url = this.makeUrl("/tasks/" + encodeURIComponent(String(params.task_id)) + "/streak");
     if (params.as_of !== undefined) {
       url.searchParams.set("as_of", String(params.as_of));
+    }
+    return this.request(url, {
+      method: "GET",
+    });
+  }
+
+  /** Read the explainable target-progress projection for one immutable policy version at an explicit UTC cutoff. */
+  async targetProgress(params: TargetProgressParams): Promise<TargetProgressResult> {
+    const url = this.makeUrl("/tasks/" + encodeURIComponent(String(params.task_id)) + "/target-progress");
+    if (params.as_of !== undefined) {
+      url.searchParams.set("as_of", String(params.as_of));
+    }
+    if (params.policy_version_id !== undefined) {
+      url.searchParams.set("policy_version_id", String(params.policy_version_id));
+    }
+    if (params.window_selector !== undefined) {
+      url.searchParams.set("window_selector", String(params.window_selector));
+    }
+    if (params.period_index !== undefined) {
+      url.searchParams.set("period_index", String(params.period_index));
+    }
+    if (params.calendar_context_id !== undefined) {
+      url.searchParams.set("calendar_context_id", String(params.calendar_context_id));
+    }
+    if (params.evidence_scope_id !== undefined) {
+      url.searchParams.set("evidence_scope_id", String(params.evidence_scope_id));
     }
     return this.request(url, {
       method: "GET",

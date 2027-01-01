@@ -240,7 +240,7 @@ async fn merged_loopback_listener_serves_mcp_and_keeps_rest() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 10);
+    assert_eq!(names.len(), 11);
     for expected in [
         "task_create",
         "task_update",
@@ -252,10 +252,11 @@ async fn merged_loopback_listener_serves_mcp_and_keeps_rest() {
         "tasks_due",
         "task_history",
         "task_streak",
+        "target_progress",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
-    println!("POST tools/list => HTTP {list_status}; 10 generated tools");
+    println!("POST tools/list => HTTP {list_status}; 11 generated tools");
 
     let (create_status, _, create) = post_json(
         address,
@@ -462,7 +463,7 @@ async fn legacy_initialize_list_and_task_list_succeed_over_loopback() {
     .await;
     assert_eq!(status, 200);
     let listed: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 11);
     assert!(listed["result"].get("resultType").is_none());
 
     // 4. tools/call task_list needs no Mcp-Name; an array result omits
