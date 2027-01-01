@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use target_calendar::{
     AnchoredOrigin, BoundaryRule, CalendarContext, EffectiveStart, PolicySelector,
-    ResolveTargetRequest, ResolverPolicyVersion, TargetCalendarResolver,
+    ResolveTargetRequest, ResolverPolicyVersion, RulesBundle, TargetCalendarResolver,
 };
 
 pub mod generated {
@@ -351,6 +351,9 @@ fn target_progress(
     let calendar_context_id = CalendarContextId::from(
         query(input, "calendar_context_id").ok_or_else(|| bad("missing calendar_context_id"))?,
     );
+    let evidence_scope_id = query(input, "evidence_scope_id")
+        .ok_or_else(|| bad("missing evidence_scope_id"))?
+        .to_owned();
     let window_selector = query(input, "window_selector")
         .ok_or_else(|| bad("missing window_selector"))?
         .to_owned();
@@ -409,29 +412,38 @@ fn target_progress(
     };
     let window = resolver.resolve(&request).map_err(target_error)?;
 
-    // Slice D binds each recorded evidence scope to one immutable policy
-    // version and calendar context; this projection addresses that scope by
-    // the selected version's identity. The snapshot still carries the
-    // content-derived identity used by the pure evaluator.
-    let scope_id = stored.policy_version_id.as_str();
+    // The caller names exactly one recorded evidence scope. Slice D binds that
+    // scope to one immutable policy version and calendar context, so the
+    // request must address the same bindings; the scope name is never inferred
+    // from the policy-version identity.
     let scope = store
-        .evidence_scope(scope_id)
+        .evidence_scope(&evidence_scope_id)
         .map_err(store_error)?
-        .ok_or_else(|| bad(format!("unknown target snapshot: {scope_id}")))?;
+        .ok_or_else(|| bad(format!("unknown target snapshot: {evidence_scope_id}")))?;
     if scope.policy_version_id != stored.policy_version_id
         || scope.calendar_context_id != stored.calendar_context_id
     {
         return Err(bad(format!(
-            "target snapshot {scope_id} is bound to a different policy version or calendar context"
+            "target snapshot {evidence_scope_id} is bound to a different policy version or calendar context"
         )));
     }
     let snapshot = store
-        .read_target_snapshot(scope_id)
+        .read_target_snapshot(&evidence_scope_id)
         .map_err(store_error)?
-        .ok_or_else(|| bad(format!("unknown target snapshot: {scope_id}")))?;
+        .ok_or_else(|| bad(format!("unknown target snapshot: {evidence_scope_id}")))?;
 
-    let evaluation = evaluate_target(&policy, &window, &snapshot.facts, &snapshot.evidence)
-        .map_err(target_error)?;
+    // Only the requested task's facts are counted. Coverage, the
+    // complete-through watermark, gaps and the snapshot identity still come
+    // from the recorded scope; another task's occurrences are never evidence
+    // for this task's target.
+    let facts: Vec<_> = snapshot
+        .facts
+        .iter()
+        .filter(|fact| fact.task_id == task_id)
+        .cloned()
+        .collect();
+    let evaluation =
+        evaluate_target(&policy, &window, &facts, &snapshot.evidence).map_err(target_error)?;
     value(evaluation)
 }
 
@@ -449,14 +461,17 @@ fn resolver_policy_version(
     let versions = store
         .target_policy_versions(Some(stored.policy_id.as_str()))
         .map_err(store_error)?;
-    let has_preceding_boundary = versions.iter().any(|version| {
+    // A selected version with any earlier immutable version is a boundary after
+    // that version, even when the store schema permits a gap between them;
+    // Adoption applies only when no earlier version exists.
+    let has_preceding_version = versions.iter().any(|version| {
         version.policy_version_id != stored.policy_version_id
-            && version.effective_end == Some(stored.effective_start)
+            && version.effective_start < stored.effective_start
     });
     Ok(ResolverPolicyVersion {
         policy: stored.target_policy(),
         anchored_origin: stored_anchored_origin(stored)?,
-        effective_start_kind: if has_preceding_boundary {
+        effective_start_kind: if has_preceding_version {
             EffectiveStart::VersionBoundary
         } else {
             EffectiveStart::Adoption
@@ -473,7 +488,12 @@ fn stored_anchored_origin(
     let anchor: Timestamp = stored
         .period_anchor
         .ok_or_else(|| bad("anchored policy version lacks a period anchor"))?;
-    let local_origin = anchor.date_naive();
+    // The anchor is the UTC instant of the origin's local midnight in the
+    // policy zone (contract section 2); derive the origin local date through
+    // the retained bundled rules, never from the UTC date of that instant.
+    let local_origin = RulesBundle::bundled()
+        .and_then(|rules| rules.local_date(&stored.zone_id, &stored.rules_manifest_id, anchor))
+        .map_err(target_error)?;
     let origin = match stored.period_kind {
         PeriodKind::Days { .. } => AnchoredOrigin::Day { local_origin },
         PeriodKind::Week => AnchoredOrigin::Week {

@@ -56,7 +56,7 @@ pub const GENERATED_INPUT_NAMES: &[GeneratedInputNames] = &[
     GeneratedInputNames { name: "tasks_due", path: &[], query: &["as_of"], body: &[] },
     GeneratedInputNames { name: "task_history", path: &["task_id"], query: &[], body: &[] },
     GeneratedInputNames { name: "task_streak", path: &["task_id"], query: &["as_of"], body: &[] },
-    GeneratedInputNames { name: "target_progress", path: &["task_id"], query: &["as_of", "policy_version_id", "window_selector", "period_index", "calendar_context_id"], body: &[] },
+    GeneratedInputNames { name: "target_progress", path: &["task_id"], query: &["as_of", "policy_version_id", "window_selector", "period_index", "calendar_context_id", "evidence_scope_id"], body: &[] },
 ];
 
 /// Look up the declared input names for one operation.

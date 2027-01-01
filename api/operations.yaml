@@ -142,3 +142,4 @@ operations:
       - { name: window_selector, description: "One of anchored_containing_cutoff, anchored_period, rolling_lookback", type: string, required: true, location: query }
       - { name: period_index, description: Required exactly when window_selector is anchored_period; negative indices allowed when representable, type: string, required: false, location: query }
       - { name: calendar_context_id, description: Calendar-context identity an explicit index binds to, type: string, required: true, location: query }
+      - { name: evidence_scope_id, description: Recorded evidence-scope name supplying the snapshot facts and coverage; must belong to the selected policy version and calendar context, type: string, required: true, location: query }

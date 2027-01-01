@@ -156,6 +156,7 @@ export interface TargetProgressParams {
   window_selector: string;
   period_index?: string;
   calendar_context_id: string;
+  evidence_scope_id: string;
 }
 
 /** Result type declared as `TargetProgress`. */
@@ -311,6 +312,9 @@ export class LitanyClient {
     }
     if (params.calendar_context_id !== undefined) {
       url.searchParams.set("calendar_context_id", String(params.calendar_context_id));
+    }
+    if (params.evidence_scope_id !== undefined) {
+      url.searchParams.set("evidence_scope_id", String(params.evidence_scope_id));
     }
     return this.request(url, {
       method: "GET",

@@ -59,7 +59,7 @@ impl GeneratedCommand {
             Self::TasksDue(args) => serde_json::json!({"as_of": args.as_of.clone()}),
             Self::TaskHistory(args) => serde_json::json!({"task_id": args.task_id.clone()}),
             Self::TaskStreak(args) => serde_json::json!({"task_id": args.task_id.clone(), "as_of": args.as_of.clone()}),
-            Self::TargetProgress(args) => serde_json::json!({"task_id": args.task_id.clone(), "as_of": args.as_of.clone(), "policy_version_id": args.policy_version_id.clone(), "window_selector": args.window_selector.clone(), "period_index": args.period_index.clone(), "calendar_context_id": args.calendar_context_id.clone()}),
+            Self::TargetProgress(args) => serde_json::json!({"task_id": args.task_id.clone(), "as_of": args.as_of.clone(), "policy_version_id": args.policy_version_id.clone(), "window_selector": args.window_selector.clone(), "period_index": args.period_index.clone(), "calendar_context_id": args.calendar_context_id.clone(), "evidence_scope_id": args.evidence_scope_id.clone()}),
         }
     }
 }
@@ -200,4 +200,7 @@ pub struct TargetProgressArgs {
     /// Calendar-context identity an explicit index binds to
     #[arg(long)]
     pub calendar_context_id: String,
+    /// Recorded evidence-scope name supplying the snapshot facts and coverage; must belong to the selected policy version and calendar context
+    #[arg(long)]
+    pub evidence_scope_id: String,
 }

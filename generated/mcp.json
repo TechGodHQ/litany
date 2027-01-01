@@ -3,6 +3,7 @@
     "target_progress": {
       "as_of": "query",
       "calendar_context_id": "query",
+      "evidence_scope_id": "query",
       "period_index": "query",
       "policy_version_id": "query",
       "task_id": "path",
@@ -317,6 +318,10 @@
             "description": "Calendar-context identity an explicit index binds to",
             "type": "string"
           },
+          "evidence_scope_id": {
+            "description": "Recorded evidence-scope name supplying the snapshot facts and coverage; must belong to the selected policy version and calendar context",
+            "type": "string"
+          },
           "period_index": {
             "description": "Required exactly when window_selector is anchored_period; negative indices allowed when representable",
             "type": "string"
@@ -339,7 +344,8 @@
           "as_of",
           "policy_version_id",
           "window_selector",
-          "calendar_context_id"
+          "calendar_context_id",
+          "evidence_scope_id"
         ],
         "type": "object"
       },
