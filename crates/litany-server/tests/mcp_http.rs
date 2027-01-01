@@ -86,6 +86,62 @@ async fn post_json_with_origin(
     (status, header_text, value)
 }
 
+async fn post_raw(
+    address: SocketAddr,
+    path: &str,
+    protocol: Option<&str>,
+    payload: &Value,
+) -> (u16, String, Vec<u8>) {
+    let body = payload.to_string();
+    let mut request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    if let Some(protocol) = protocol {
+        let _ = write!(request, "MCP-Protocol-Version: {protocol}\r\n");
+    }
+    request.push_str("\r\n");
+
+    let response = tokio::time::timeout(REQUEST_TIMEOUT, async {
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        stream.write_all(body.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        stream
+            .take((MAX_RESPONSE_BYTES + 1) as u64)
+            .read_to_end(&mut response)
+            .await
+            .unwrap();
+        response
+    })
+    .await
+    .expect("HTTP request exceeded its per-request timeout");
+    assert!(
+        response.len() <= MAX_RESPONSE_BYTES,
+        "HTTP response exceeded the configured size limit"
+    );
+
+    let separator = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("HTTP response headers");
+    let header_text = String::from_utf8(response[..separator].to_vec()).unwrap();
+    let status = header_text
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (
+        status,
+        header_text.to_ascii_lowercase(),
+        response[separator + 4..].to_vec(),
+    )
+}
+
 async fn get_json(address: SocketAddr, path: &str) -> (u16, Value) {
     let request = format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
     let response = tokio::time::timeout(REQUEST_TIMEOUT, async {
@@ -320,6 +376,118 @@ async fn merged_loopback_listener_serves_mcp_and_keeps_rest() {
         "REST /tasks must still serve the shared store"
     );
     println!("GET /tasks => HTTP {tasks_status}; {} task(s)", tasks.len());
+
+    shutdown.send(()).unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn legacy_initialize_list_and_task_list_succeed_over_loopback() {
+    const LEGACY_PROTOCOL_VERSION: &str = "2025-11-25";
+    let state = AppState::in_memory();
+    let app = http_router(state.clone()).merge(mcp_http_router(state).unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (shutdown, shutdown_signal) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = shutdown_signal.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let (seed_status, _, seed_body) = post_raw(
+        address,
+        "/tasks",
+        None,
+        &json!({
+            "name": "legacy acceptance",
+            "anchor": "2026-12-15",
+            "created_at": "2026-12-15T00:00:00"
+        }),
+    )
+    .await;
+    assert_eq!(seed_status, 200);
+    let seeded: Value = serde_json::from_slice(&seed_body).unwrap();
+    let task_id = seeded["id"].as_i64().expect("seeded task id");
+
+    // 1. Legacy initialize exactly as a connector opens: no
+    //    MCP-Protocol-Version header and no 2026-07-28 metadata.
+    let (status, headers, body) = post_raw(
+        address,
+        "/mcp",
+        None,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": LEGACY_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": { "name": "claude", "version": "fixture" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(!headers.contains("mcp-session-id"));
+    let initialized: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        initialized["result"]["protocolVersion"],
+        LEGACY_PROTOCOL_VERSION
+    );
+    assert_eq!(initialized["result"]["serverInfo"]["name"], "litany");
+    assert_eq!(initialized["result"]["capabilities"]["tools"], json!({}));
+
+    // 2. notifications/initialized is acknowledged with an empty 202.
+    let (status, _, body) = post_raw(
+        address,
+        "/mcp",
+        Some(LEGACY_PROTOCOL_VERSION),
+        &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+    )
+    .await;
+    assert_eq!(status, 202);
+    assert!(body.is_empty());
+
+    // 3. tools/list needs neither 2026 metadata nor Mcp-Method.
+    let (status, _, body) = post_raw(
+        address,
+        "/mcp",
+        Some(LEGACY_PROTOCOL_VERSION),
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let listed: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 10);
+    assert!(listed["result"].get("resultType").is_none());
+
+    // 4. tools/call task_list needs no Mcp-Name; an array result omits
+    //    structuredContent because older clients reject a non-object there.
+    let (status, _, body) = post_raw(
+        address,
+        "/mcp",
+        Some(LEGACY_PROTOCOL_VERSION),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "task_list", "arguments": {} }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let called: Value = serde_json::from_slice(&body).unwrap();
+    assert!(called["result"].get("structuredContent").is_none());
+    let text: Value =
+        serde_json::from_str(called["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let tasks = text.as_array().expect("task_list text result is an array");
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["id"], task_id);
+    assert_eq!(tasks[0]["name"], "legacy acceptance");
 
     shutdown.send(()).unwrap();
     server.await.unwrap();

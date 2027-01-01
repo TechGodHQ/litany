@@ -78,12 +78,17 @@ repository root. The server reads exactly two environment variables:
 
 - **MCP over Streamable HTTP** — `litany-http` also serves the generated MCP
   tools at `/mcp` on the same listener. The endpoint is Hydra's
-  `hydra-mcp-http` runtime nested at `/mcp` (protocol revision `2026-07-28`),
-  not a hand-written route, and it serves the full generated tool set including
-  writes for any MCP client that speaks Streamable HTTP. REST routes stay
-  tailnet-only; `/mcp` is reached through the existing OAuth gateway and
-  Tailscale Funnel. There is no second binary or second process: REST and MCP
-  share `LITANY_HTTP_BIND`, the `litany-http` process and its open task store.
+  `hydra-mcp-http` runtime nested at `/mcp`, not a hand-written route, and it
+  serves the full generated tool set including writes for any MCP client that
+  speaks Streamable HTTP. It accepts the current protocol revision `2026-07-28`
+  with per-request metadata (the headers and `_meta` fields in the example
+  below) and the legacy opening: an `initialize` at `2025-11-25` without
+  per-request metadata, followed by `tools/list` and `tools/call` with the
+  `MCP-Protocol-Version: 2025-11-25` header. The legacy opening is what Claude
+  and ChatGPT connector setup use. REST routes stay tailnet-only; `/mcp` is
+  reached through the existing OAuth gateway and Tailscale Funnel. There is no
+  second binary or second process: REST and MCP share `LITANY_HTTP_BIND`, the
+  `litany-http` process and its open task store.
 
   ```sh
   curl -s -X POST http://127.0.0.1:8941/mcp \

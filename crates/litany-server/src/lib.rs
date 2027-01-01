@@ -598,6 +598,26 @@ mod tests {
         assert_eq!(streak["best"], 1);
     }
 
+    #[tokio::test]
+    async fn execute_operation_keeps_the_unknown_query_guard_for_direct_callers() {
+        let state = AppState::in_memory();
+        let mut query = BTreeMap::new();
+        query.insert("bogus".into(), "1".into());
+        let error = execute_operation(
+            &state,
+            "task_list",
+            generated::GeneratedOperationInput {
+                path: BTreeMap::new(),
+                query,
+                body: json!({}),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.status, StatusCode::BAD_REQUEST);
+        assert_eq!(error.message, "unknown query parameter: bogus");
+    }
+
     async fn http_json(
         state: &AppState,
         method: axum::http::Method,
@@ -1256,17 +1276,22 @@ mod tests {
             recurring_ids.iter().copied().collect()
         );
 
-        for (path, expected_message) in [
-            ("/tasks?bogus=1", "unknown query parameter: bogus"),
-            (
-                "/tasks?archived=maybe",
-                "archived must be false, true, or all",
-            ),
-        ] {
-            let (status, error) = http_json(&state, Method::GET, path, None).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {error}");
-            assert_eq!(error["error"], expected_message);
-        }
+        let (status, undeclared_task_list) =
+            http_json(&state, Method::GET, "/tasks?bogus=1", None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{undeclared_task_list}");
+        assert_eq!(undeclared_task_list["error"], "undeclared input");
+        assert_eq!(undeclared_task_list["operation"], "task_list");
+        assert_eq!(undeclared_task_list["location"], "query");
+        assert_eq!(undeclared_task_list["key"], "bogus");
+
+        let (status, invalid_archived) =
+            http_json(&state, Method::GET, "/tasks?archived=maybe", None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid_archived}");
+        assert_eq!(
+            invalid_archived["error"],
+            "archived must be false, true, or all"
+        );
+
         let (status, due_unknown) = http_json(
             &state,
             Method::GET,
@@ -1275,7 +1300,10 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{due_unknown}");
-        assert_eq!(due_unknown["error"], "unknown query parameter: bogus");
+        assert_eq!(due_unknown["error"], "undeclared input");
+        assert_eq!(due_unknown["operation"], "tasks_due");
+        assert_eq!(due_unknown["location"], "query");
+        assert_eq!(due_unknown["key"], "bogus");
         let (status, due_valid) =
             http_json(&state, Method::GET, "/tasks/due?as_of=2026-11-03", None).await;
         assert_eq!(status, StatusCode::OK, "{due_valid}");
