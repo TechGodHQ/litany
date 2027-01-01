@@ -32,6 +32,7 @@ pub const GENERATED_ROUTES: &[GeneratedRoute] = &[
     GeneratedRoute { name: "tasks_due", method: "GET", path: "/tasks/due" },
     GeneratedRoute { name: "task_history", method: "GET", path: "/tasks/{task_id}/history" },
     GeneratedRoute { name: "task_streak", method: "GET", path: "/tasks/{task_id}/streak" },
+    GeneratedRoute { name: "target_progress", method: "GET", path: "/tasks/{task_id}/target-progress" },
 ];
 
 /// Declared input names for one generated operation.
@@ -55,6 +56,7 @@ pub const GENERATED_INPUT_NAMES: &[GeneratedInputNames] = &[
     GeneratedInputNames { name: "tasks_due", path: &[], query: &["as_of"], body: &[] },
     GeneratedInputNames { name: "task_history", path: &["task_id"], query: &[], body: &[] },
     GeneratedInputNames { name: "task_streak", path: &["task_id"], query: &["as_of"], body: &[] },
+    GeneratedInputNames { name: "target_progress", path: &["task_id"], query: &["as_of", "policy_version_id", "window_selector", "period_index", "calendar_context_id"], body: &[] },
 ];
 
 /// Look up the declared input names for one operation.
@@ -126,6 +128,7 @@ pub fn generated_router() -> Router<crate::AppState> {
         .route("/tasks/due", get(tasks_due))
         .route("/tasks/{task_id}/history", get(task_history))
         .route("/tasks/{task_id}/streak", get(task_streak))
+        .route("/tasks/{task_id}/target-progress", get(target_progress))
 }
 
 async fn task_create(
@@ -338,6 +341,27 @@ async fn task_streak(
     crate::execute_operation_http(
         &state,
         "task_streak",
+        GeneratedOperationInput {
+            path,
+            query,
+            body: Value::Null,
+        },
+    )
+    .await
+}
+
+async fn target_progress(
+    State(state): State<crate::AppState>,
+    Path(path): Path<BTreeMap<String, String>>,
+    Query(query): Query<BTreeMap<String, String>>,
+) -> Response {
+    let input_names = declared_input_names("target_progress").expect("generated operation input names are present");
+    if let Some(response) = reject_undeclared_query(&input_names, &query) {
+        return response;
+    }
+    crate::execute_operation_http(
+        &state,
+        "target_progress",
         GeneratedOperationInput {
             path,
             query,

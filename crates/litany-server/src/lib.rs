@@ -2,11 +2,19 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use axum::{http::StatusCode, response::IntoResponse, Router};
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, Weekday};
+use litany_core::target::{
+    evaluate as evaluate_target, CalendarContextId, PeriodKind, PolicyVersionId, TargetError,
+    Timestamp, WindowMode, WindowSelector,
+};
 use litany_core::{streak, AdvanceMode, Recurrence, Task};
-use litany_store::{ArchivedFilter, SatisfactionFilter, Store};
+use litany_store::{ArchivedFilter, SatisfactionFilter, Store, StoredTargetPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use target_calendar::{
+    AnchoredOrigin, BoundaryRule, CalendarContext, EffectiveStart, PolicySelector,
+    ResolveTargetRequest, ResolverPolicyVersion, TargetCalendarResolver,
+};
 
 pub mod generated {
     include!("../../../generated/http.rs");
@@ -321,9 +329,185 @@ pub async fn execute_operation(
                 unit: streak_unit(rule),
             })
         }
+        "target_progress" => target_progress(&store, &input),
         _ => Err(bad(format!("unknown operation: {operation}"))),
     }
 }
+
+fn target_progress(
+    store: &Store,
+    input: &generated::GeneratedOperationInput,
+) -> Result<Value, OperationError> {
+    let task_id = path_i64(input, "task_id")?;
+    store
+        .get_task(task_id)
+        .map_err(store_error)?
+        .ok_or_else(|| missing("task not found"))?;
+
+    let as_of = timestamp(query(input, "as_of").ok_or_else(|| bad("missing as_of"))?)?.and_utc();
+    let policy_version_id = PolicyVersionId::from(
+        query(input, "policy_version_id").ok_or_else(|| bad("missing policy_version_id"))?,
+    );
+    let calendar_context_id = CalendarContextId::from(
+        query(input, "calendar_context_id").ok_or_else(|| bad("missing calendar_context_id"))?,
+    );
+    let window_selector = query(input, "window_selector")
+        .ok_or_else(|| bad("missing window_selector"))?
+        .to_owned();
+    let period_index = query(input, "period_index");
+
+    let stored = store
+        .target_policy_version(&policy_version_id)
+        .map_err(store_error)?
+        .ok_or_else(|| bad(format!("unknown policy version: {policy_version_id}")))?;
+    if stored.calendar_context_id != calendar_context_id {
+        return Err(bad(format!(
+            "unknown calendar context: {calendar_context_id}"
+        )));
+    }
+
+    let policy = stored.target_policy();
+    let resolver = TargetCalendarResolver::new(
+        vec![resolver_policy_version(store, &stored)?],
+        vec![CalendarContext {
+            calendar_context_id: stored.calendar_context_id.clone(),
+            zone_id: stored.zone_id.clone(),
+            rules_manifest_id: stored.rules_manifest_id.clone(),
+            boundary_rule: BoundaryRule::EarlierUtcCandidate,
+        }],
+    )
+    .map_err(target_error)?;
+
+    let window_selection = match window_selector.as_str() {
+        "anchored_containing_cutoff" => {
+            reject_conditional_period_index(period_index)?;
+            WindowSelector::AnchoredContainingCutoff
+        }
+        "anchored_period" => {
+            let raw =
+                period_index.ok_or_else(|| bad("missing period_index for anchored_period"))?;
+            let index = raw
+                .parse::<i64>()
+                .map_err(|_| bad(format!("invalid period_index: {raw}")))?;
+            WindowSelector::AnchoredPeriod {
+                policy_version_id: stored.policy_version_id.clone(),
+                calendar_context_id: stored.calendar_context_id.clone(),
+                period_index: index,
+            }
+        }
+        "rolling_lookback" => {
+            reject_conditional_period_index(period_index)?;
+            WindowSelector::RollingLookback
+        }
+        other => return Err(bad(format!("unsupported window selector: {other}"))),
+    };
+
+    let request = ResolveTargetRequest {
+        policy_selector: PolicySelector::ExplicitVersion(stored.policy_version_id.clone()),
+        cutoff_utc: as_of,
+        window_selection,
+    };
+    let window = resolver.resolve(&request).map_err(target_error)?;
+
+    // Slice D binds each recorded evidence scope to one immutable policy
+    // version and calendar context; this projection addresses that scope by
+    // the selected version's identity. The snapshot still carries the
+    // content-derived identity used by the pure evaluator.
+    let scope_id = stored.policy_version_id.as_str();
+    let scope = store
+        .evidence_scope(scope_id)
+        .map_err(store_error)?
+        .ok_or_else(|| bad(format!("unknown target snapshot: {scope_id}")))?;
+    if scope.policy_version_id != stored.policy_version_id
+        || scope.calendar_context_id != stored.calendar_context_id
+    {
+        return Err(bad(format!(
+            "target snapshot {scope_id} is bound to a different policy version or calendar context"
+        )));
+    }
+    let snapshot = store
+        .read_target_snapshot(scope_id)
+        .map_err(store_error)?
+        .ok_or_else(|| bad(format!("unknown target snapshot: {scope_id}")))?;
+
+    let evaluation = evaluate_target(&policy, &window, &snapshot.facts, &snapshot.evidence)
+        .map_err(target_error)?;
+    value(evaluation)
+}
+
+fn reject_conditional_period_index(period_index: Option<&str>) -> Result<(), OperationError> {
+    if period_index.is_some() {
+        return Err(bad("period_index is only valid for anchored_period"));
+    }
+    Ok(())
+}
+
+fn resolver_policy_version(
+    store: &Store,
+    stored: &StoredTargetPolicy,
+) -> Result<ResolverPolicyVersion, OperationError> {
+    let versions = store
+        .target_policy_versions(Some(stored.policy_id.as_str()))
+        .map_err(store_error)?;
+    let has_preceding_boundary = versions.iter().any(|version| {
+        version.policy_version_id != stored.policy_version_id
+            && version.effective_end == Some(stored.effective_start)
+    });
+    Ok(ResolverPolicyVersion {
+        policy: stored.target_policy(),
+        anchored_origin: stored_anchored_origin(stored)?,
+        effective_start_kind: if has_preceding_boundary {
+            EffectiveStart::VersionBoundary
+        } else {
+            EffectiveStart::Adoption
+        },
+    })
+}
+
+fn stored_anchored_origin(
+    stored: &StoredTargetPolicy,
+) -> Result<Option<AnchoredOrigin>, OperationError> {
+    if stored.window_mode == WindowMode::Rolling {
+        return Ok(None);
+    }
+    let anchor: Timestamp = stored
+        .period_anchor
+        .ok_or_else(|| bad("anchored policy version lacks a period anchor"))?;
+    let local_origin = anchor.date_naive();
+    let origin = match stored.period_kind {
+        PeriodKind::Days { .. } => AnchoredOrigin::Day { local_origin },
+        PeriodKind::Week => AnchoredOrigin::Week {
+            local_origin,
+            week_start: stored_week_start(stored.week_start)?,
+        },
+        PeriodKind::Month => AnchoredOrigin::Month {
+            year: local_origin.year(),
+            month: local_origin.month(),
+        },
+        PeriodKind::Year => AnchoredOrigin::Year {
+            year: local_origin.year(),
+        },
+    };
+    Ok(Some(origin))
+}
+
+fn stored_week_start(value: Option<u32>) -> Result<Weekday, OperationError> {
+    match value {
+        Some(0) => Ok(Weekday::Mon),
+        Some(1) => Ok(Weekday::Tue),
+        Some(2) => Ok(Weekday::Wed),
+        Some(3) => Ok(Weekday::Thu),
+        Some(4) => Ok(Weekday::Fri),
+        Some(5) => Ok(Weekday::Sat),
+        Some(6) => Ok(Weekday::Sun),
+        _ => Err(bad("calendar-week policy version lacks a valid week start")),
+    }
+}
+
+fn target_error(error: TargetError) -> OperationError {
+    bad(error.to_string())
+}
+
 fn streak_unit(rule: &Recurrence) -> &'static str {
     match rule {
         Recurrence::Daily | Recurrence::EveryNDays { .. } | Recurrence::FromLast { .. } => "day",

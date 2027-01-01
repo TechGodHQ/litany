@@ -1,5 +1,13 @@
 {
   "locations": {
+    "target_progress": {
+      "as_of": "query",
+      "calendar_context_id": "query",
+      "period_index": "query",
+      "policy_version_id": "query",
+      "task_id": "path",
+      "window_selector": "query"
+    },
     "task_archive": {
       "task_id": "path"
     },
@@ -295,6 +303,47 @@
         "type": "object"
       },
       "name": "task_streak"
+    },
+    {
+      "description": "Read the explainable target-progress projection for one immutable policy version at an explicit UTC cutoff.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "description": "Caller-supplied UTC cutoff instant (RFC3339 without offset)",
+            "type": "string"
+          },
+          "calendar_context_id": {
+            "description": "Calendar-context identity an explicit index binds to",
+            "type": "string"
+          },
+          "period_index": {
+            "description": "Required exactly when window_selector is anchored_period; negative indices allowed when representable",
+            "type": "string"
+          },
+          "policy_version_id": {
+            "description": "Immutable target-policy version identity",
+            "type": "string"
+          },
+          "task_id": {
+            "description": "Stable task ID",
+            "type": "string"
+          },
+          "window_selector": {
+            "description": "One of anchored_containing_cutoff, anchored_period, rolling_lookback",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "as_of",
+          "policy_version_id",
+          "window_selector",
+          "calendar_context_id"
+        ],
+        "type": "object"
+      },
+      "name": "target_progress"
     }
   ]
 }
