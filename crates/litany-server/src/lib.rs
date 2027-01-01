@@ -363,11 +363,6 @@ fn target_progress(
         .target_policy_version(&policy_version_id)
         .map_err(store_error)?
         .ok_or_else(|| bad(format!("unknown policy version: {policy_version_id}")))?;
-    if stored.calendar_context_id != calendar_context_id {
-        return Err(bad(format!(
-            "unknown calendar context: {calendar_context_id}"
-        )));
-    }
 
     let policy = stored.target_policy();
     let resolver = TargetCalendarResolver::new(
@@ -384,6 +379,7 @@ fn target_progress(
     let window_selection = match window_selector.as_str() {
         "anchored_containing_cutoff" => {
             reject_conditional_period_index(period_index)?;
+            ensure_calendar_context(&stored, &calendar_context_id)?;
             WindowSelector::AnchoredContainingCutoff
         }
         "anchored_period" => {
@@ -392,14 +388,21 @@ fn target_progress(
             let index = raw
                 .parse::<i64>()
                 .map_err(|_| bad(format!("invalid period_index: {raw}")))?;
+            // An explicit anchored period carries its own policy-version and
+            // calendar-context binding. Passing the requested identities
+            // through lets the resolver reject a mismatch with
+            // `selection_identity_mismatch` before counting
+            // (docs/flexible-targets.md:43,246) instead of masking it as an
+            // unknown context.
             WindowSelector::AnchoredPeriod {
                 policy_version_id: stored.policy_version_id.clone(),
-                calendar_context_id: stored.calendar_context_id.clone(),
+                calendar_context_id: calendar_context_id.clone(),
                 period_index: index,
             }
         }
         "rolling_lookback" => {
             reject_conditional_period_index(period_index)?;
+            ensure_calendar_context(&stored, &calendar_context_id)?;
             WindowSelector::RollingLookback
         }
         other => return Err(bad(format!("unsupported window selector: {other}"))),
@@ -445,6 +448,18 @@ fn target_progress(
     let evaluation =
         evaluate_target(&policy, &window, &facts, &snapshot.evidence).map_err(target_error)?;
     value(evaluation)
+}
+
+fn ensure_calendar_context(
+    stored: &StoredTargetPolicy,
+    calendar_context_id: &CalendarContextId,
+) -> Result<(), OperationError> {
+    if stored.calendar_context_id != *calendar_context_id {
+        return Err(bad(format!(
+            "unknown calendar context: {calendar_context_id}"
+        )));
+    }
+    Ok(())
 }
 
 fn reject_conditional_period_index(period_index: Option<&str>) -> Result<(), OperationError> {
