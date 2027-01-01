@@ -47,6 +47,22 @@ BEGIN
     SELECT RAISE(ABORT, 'target policy versions are immutable; create a new version');
 END;
 
+-- REPLACE resolves a conflict by deleting the offending row before inserting
+-- the new one, and a DELETE trigger fires during that phase only when
+-- `recursive_triggers` is enabled (OFF by default). Reject any insert whose
+-- identity already exists so `INSERT OR REPLACE` cannot rewrite history.
+CREATE TRIGGER target_policy_versions_no_replace
+BEFORE INSERT ON target_policy_versions
+WHEN EXISTS (
+    SELECT 1
+    FROM target_policy_versions
+    WHERE policy_version_id = NEW.policy_version_id
+       OR (NEW.id IS NOT NULL AND id = NEW.id)
+)
+BEGIN
+    SELECT RAISE(ABORT, 'target policy versions are insert-only; an existing version cannot be replaced');
+END;
+
 -- Nullable per-occurrence duration evidence in whole seconds. NULL means the
 -- duration is genuinely unknown; a known zero is stored as 0.
 ALTER TABLE occurrences
@@ -77,4 +93,18 @@ CREATE TRIGGER target_evidence_scopes_no_delete
 BEFORE DELETE ON target_evidence_scopes
 BEGIN
     SELECT RAISE(ABORT, 'evidence scopes are immutable; record a new scope');
+END;
+
+-- Same REPLACE bypass as the policy-version table: guard the insert phase so
+-- an existing scope identity can never be deleted-and-replaced.
+CREATE TRIGGER target_evidence_scopes_no_replace
+BEFORE INSERT ON target_evidence_scopes
+WHEN EXISTS (
+    SELECT 1
+    FROM target_evidence_scopes
+    WHERE scope_id = NEW.scope_id
+       OR (NEW.id IS NOT NULL AND id = NEW.id)
+)
+BEGIN
+    SELECT RAISE(ABORT, 'evidence scopes are insert-only; an existing scope cannot be replaced');
 END;

@@ -701,11 +701,42 @@ fn policy_versions_are_insert_only_and_immutable() {
             [],
         )
         .is_err());
+    // REPLACE deletes the conflicting row before inserting, and the DELETE
+    // trigger stays silent with the default `recursive_triggers=OFF`; the
+    // BEFORE INSERT guard must reject the replacement instead.
+    let replace_error = connection
+        .execute(
+            "INSERT OR REPLACE INTO target_policy_versions (policy_id, policy_version_id, calendar_context_id, zone_id, rules_manifest_id, window_mode, period_kind, period_span_days, period_anchor, week_start, count_mode, target_count, duration_threshold_seconds, effective_start, effective_end, created_at) VALUES ('policy-r', 'policy-v1', 'cal-utc-1', 'UTC', 'utc-rules-1', 'anchored', 'days', 7, '2026-11-01T00:00:00', NULL, 'completion', 9, NULL, '2026-10-01T00:00:00', NULL, '2026-12-01T00:00:00')",
+            [],
+        )
+        .expect_err("INSERT OR REPLACE must not bypass version immutability");
+    assert!(replace_error.to_string().contains("insert-only"));
+
+    store
+        .create_evidence_scope(&evidence_scope(
+            "scope-immutable",
+            &first,
+            "2026-11-02T00:00:00Z",
+        ))
+        .expect("insert evidence scope");
+    let scope_replace_error = connection
+        .execute(
+            "INSERT OR REPLACE INTO target_evidence_scopes (scope_id, policy_version_id, calendar_context_id, covered_json, complete_through, gaps_json, created_at) VALUES ('scope-immutable', 'policy-v1', 'cal-utc-1', '[]', '2026-12-31T00:00:00', '[]', '2026-12-01T00:00:00')",
+            [],
+        )
+        .expect_err("INSERT OR REPLACE must not bypass evidence-scope immutability");
+    assert!(scope_replace_error.to_string().contains("insert-only"));
+
     let stored = store
         .target_policy_version(&PolicyVersionId::from("policy-v1"))
         .expect("read first version")
         .expect("first version exists");
     assert_eq!(stored, first);
+    let stored_scope = store
+        .evidence_scope("scope-immutable")
+        .expect("read evidence scope")
+        .expect("evidence scope exists");
+    assert_eq!(stored_scope.complete_through, ts("2026-11-02T00:00:00Z"));
 }
 
 #[test]
