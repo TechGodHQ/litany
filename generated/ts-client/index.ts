@@ -15,11 +15,17 @@ export type JsonValue =
   | JsonValue[]
   | { [key: string]: JsonValue };
 
+/** Opaque domain model `EvidenceScope`; refine this alias in the consumer. */
+export type EvidenceScope = Record<string, unknown>;
+
 /** Opaque domain model `Occurrence`; refine this alias in the consumer. */
 export type Occurrence = Record<string, unknown>;
 
 /** Opaque domain model `Streak`; refine this alias in the consumer. */
 export type Streak = Record<string, unknown>;
+
+/** Opaque domain model `TargetPolicyVersion`; refine this alias in the consumer. */
+export type TargetPolicyVersion = Record<string, unknown>;
 
 /** Opaque domain model `TargetProgress`; refine this alias in the consumer. */
 export type TargetProgress = Record<string, unknown>;
@@ -161,6 +167,43 @@ export interface TargetProgressParams {
 
 /** Result type declared as `TargetProgress`. */
 export type TargetProgressResult = TargetProgress;
+
+/** Create one immutable target-policy version with an explicit policy, calendar context and period definition. */
+export interface TargetPolicyCreateParams {
+  policy_id: string;
+  policy_version_id: string;
+  calendar_context_id: string;
+  zone_id: string;
+  rules_manifest_id: string;
+  window_mode: string;
+  period_kind: string;
+  period_span_days?: number;
+  period_anchor?: string;
+  week_start?: number;
+  count_mode: string;
+  target_count: number;
+  duration_threshold_seconds?: number;
+  effective_start: string;
+  effective_end?: string;
+  created_at: string;
+}
+
+/** Result type declared as `TargetPolicyVersion`. */
+export type TargetPolicyCreateResult = TargetPolicyVersion;
+
+/** Record one immutable qualification-evidence scope for an existing target-policy version. */
+export interface TargetEvidenceScopeRecordParams {
+  policy_version_id: string;
+  scope_id: string;
+  calendar_context_id: string;
+  covered: Array<{ end: string; start: string }>;
+  complete_through: string;
+  gaps: Array<{ end: string; start: string }>;
+  created_at: string;
+}
+
+/** Result type declared as `EvidenceScope`. */
+export type TargetEvidenceScopeRecordResult = EvidenceScope;
 
 /** Typed fetch client for the operations declared by this project. */
 export class LitanyClient {
@@ -318,6 +361,48 @@ export class LitanyClient {
     }
     return this.request(url, {
       method: "GET",
+    });
+  }
+
+  /** Create one immutable target-policy version with an explicit policy, calendar context and period definition. */
+  async targetPolicyCreate(params: TargetPolicyCreateParams): Promise<TargetPolicyCreateResult> {
+    const url = this.makeUrl("/target-policies");
+    return this.request(url, {
+      method: "POST",
+      body: JSON.stringify({
+        "policy_id": params.policy_id,
+        "policy_version_id": params.policy_version_id,
+        "calendar_context_id": params.calendar_context_id,
+        "zone_id": params.zone_id,
+        "rules_manifest_id": params.rules_manifest_id,
+        "window_mode": params.window_mode,
+        "period_kind": params.period_kind,
+        "period_span_days": params.period_span_days,
+        "period_anchor": params.period_anchor,
+        "week_start": params.week_start,
+        "count_mode": params.count_mode,
+        "target_count": params.target_count,
+        "duration_threshold_seconds": params.duration_threshold_seconds,
+        "effective_start": params.effective_start,
+        "effective_end": params.effective_end,
+        "created_at": params.created_at,
+      }),
+    });
+  }
+
+  /** Record one immutable qualification-evidence scope for an existing target-policy version. */
+  async targetEvidenceScopeRecord(params: TargetEvidenceScopeRecordParams): Promise<TargetEvidenceScopeRecordResult> {
+    const url = this.makeUrl("/target-policies/" + encodeURIComponent(String(params.policy_version_id)) + "/evidence-scopes");
+    return this.request(url, {
+      method: "POST",
+      body: JSON.stringify({
+        "scope_id": params.scope_id,
+        "calendar_context_id": params.calendar_context_id,
+        "covered": params.covered,
+        "complete_through": params.complete_through,
+        "gaps": params.gaps,
+        "created_at": params.created_at,
+      }),
     });
   }
 

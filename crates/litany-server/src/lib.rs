@@ -2,13 +2,15 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use axum::{http::StatusCode, response::IntoResponse, Router};
-use chrono::{Datelike, NaiveDate, NaiveDateTime, Weekday};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, SecondsFormat, Weekday};
 use litany_core::target::{
-    evaluate as evaluate_target, CalendarContextId, PeriodKind, PolicyVersionId, TargetError,
-    Timestamp, WindowMode, WindowSelector,
+    evaluate as evaluate_target, CalendarContextId, CountMode, PeriodKind, PolicyVersionId,
+    RulesManifestId, TargetError, Timestamp, UtcInterval, WindowMode, WindowSelector,
 };
 use litany_core::{streak, AdvanceMode, Recurrence, Task};
-use litany_store::{ArchivedFilter, SatisfactionFilter, Store, StoredTargetPolicy};
+use litany_store::{
+    ArchivedFilter, EvidenceScopeRecord, SatisfactionFilter, Store, StoredTargetPolicy,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use target_calendar::{
@@ -150,6 +152,71 @@ struct Update {
 #[derive(Deserialize)]
 struct Complete {
     at: String,
+}
+#[derive(Deserialize)]
+struct TargetPolicyCreate {
+    policy_id: String,
+    policy_version_id: String,
+    calendar_context_id: String,
+    zone_id: String,
+    rules_manifest_id: String,
+    window_mode: String,
+    period_kind: String,
+    period_span_days: Option<u32>,
+    period_anchor: Option<String>,
+    week_start: Option<u32>,
+    count_mode: String,
+    target_count: u32,
+    duration_threshold_seconds: Option<u32>,
+    effective_start: String,
+    effective_end: Option<String>,
+    created_at: String,
+}
+#[derive(Deserialize)]
+struct TargetEvidenceScopeRecord {
+    scope_id: String,
+    calendar_context_id: String,
+    /// Wire arrays arrive as JSON arrays on HTTP/MCP/TypeScript and as the
+    /// literal JSON text on the generated CLI, where clap maps
+    /// `serde_json::Value` through `From<&str>`; both shapes are accepted.
+    covered: Value,
+    complete_through: String,
+    gaps: Value,
+    created_at: String,
+}
+#[derive(Deserialize)]
+struct WireInterval {
+    start: String,
+    end: String,
+}
+#[derive(Serialize)]
+struct TargetPolicyVersionView {
+    policy_id: String,
+    policy_version_id: String,
+    calendar_context_id: String,
+    zone_id: String,
+    rules_manifest_id: String,
+    window_mode: &'static str,
+    period_kind: &'static str,
+    period_span_days: Option<u32>,
+    period_anchor: Option<String>,
+    week_start: Option<u32>,
+    count_mode: &'static str,
+    target_count: u32,
+    duration_threshold_seconds: Option<u32>,
+    effective_start: String,
+    effective_end: Option<String>,
+    created_at: String,
+}
+#[derive(Serialize)]
+struct EvidenceScopeView {
+    scope_id: String,
+    policy_version_id: String,
+    calendar_context_id: String,
+    covered: Vec<UtcInterval>,
+    complete_through: String,
+    gaps: Vec<UtcInterval>,
+    created_at: String,
 }
 #[derive(Serialize)]
 struct Streak {
@@ -330,7 +397,186 @@ pub async fn execute_operation(
             })
         }
         "target_progress" => target_progress(&store, &input),
+        "target_policy_create" => {
+            let args: TargetPolicyCreate = body(input.body)?;
+            let version = StoredTargetPolicy {
+                policy_id: args.policy_id,
+                policy_version_id: PolicyVersionId::from(args.policy_version_id),
+                calendar_context_id: CalendarContextId::from(args.calendar_context_id),
+                zone_id: args.zone_id,
+                rules_manifest_id: RulesManifestId::from(args.rules_manifest_id),
+                window_mode: parse_window_mode(&args.window_mode)?,
+                period_kind: parse_period_kind(&args.period_kind, args.period_span_days)?,
+                period_anchor: args.period_anchor.as_deref().map(utc_instant).transpose()?,
+                week_start: args.week_start,
+                count_mode: parse_count_mode(&args.count_mode)?,
+                target: args.target_count,
+                duration_threshold_seconds: args.duration_threshold_seconds,
+                effective_start: utc_instant(&args.effective_start)?,
+                effective_end: args.effective_end.as_deref().map(utc_instant).transpose()?,
+                created_at: timestamp(&args.created_at)?,
+            };
+            store
+                .create_target_policy_version(&version)
+                .map_err(store_error)?;
+            value(target_policy_version_view(&version))
+        }
+        "target_evidence_scope_record" => {
+            let policy_version_id = input
+                .path
+                .get("policy_version_id")
+                .ok_or_else(|| bad("missing path parameter: policy_version_id"))?;
+            let args: TargetEvidenceScopeRecord = body(input.body)?;
+            let scope = EvidenceScopeRecord {
+                scope_id: args.scope_id,
+                policy_version_id: PolicyVersionId::from(policy_version_id.as_str()),
+                calendar_context_id: CalendarContextId::from(args.calendar_context_id),
+                covered: wire_intervals(args.covered)?,
+                complete_through: utc_instant(&args.complete_through)?,
+                gaps: wire_intervals(args.gaps)?,
+                created_at: timestamp(&args.created_at)?,
+            };
+            store.create_evidence_scope(&scope).map_err(store_error)?;
+            value(evidence_scope_view(&scope))
+        }
         _ => Err(bad(format!("unknown operation: {operation}"))),
+    }
+}
+
+fn parse_window_mode(raw: &str) -> Result<WindowMode, OperationError> {
+    match raw {
+        "anchored" => Ok(WindowMode::Anchored),
+        "rolling" => Ok(WindowMode::Rolling),
+        other => Err(bad(format!("unsupported window mode: {other}"))),
+    }
+}
+
+fn parse_period_kind(raw: &str, span_days: Option<u32>) -> Result<PeriodKind, OperationError> {
+    match raw {
+        "days" => span_days
+            .map(|span| PeriodKind::Days { span })
+            .ok_or_else(|| bad("period_span_days is required for a days period")),
+        "week" => {
+            if span_days.is_some() {
+                return Err(bad("period_span_days is only valid for a days period"));
+            }
+            Ok(PeriodKind::Week)
+        }
+        "month" => {
+            if span_days.is_some() {
+                return Err(bad("period_span_days is only valid for a days period"));
+            }
+            Ok(PeriodKind::Month)
+        }
+        "year" => {
+            if span_days.is_some() {
+                return Err(bad("period_span_days is only valid for a days period"));
+            }
+            Ok(PeriodKind::Year)
+        }
+        other => Err(bad(format!("unsupported period kind: {other}"))),
+    }
+}
+
+fn parse_count_mode(raw: &str) -> Result<CountMode, OperationError> {
+    match raw {
+        "completion" => Ok(CountMode::Completion),
+        "distinct_day" => Ok(CountMode::DistinctDay),
+        other => Err(bad(format!("unsupported count mode: {other}"))),
+    }
+}
+
+fn utc_instant(raw: &str) -> Result<Timestamp, OperationError> {
+    Ok(timestamp(raw)?.and_utc())
+}
+
+fn wire_intervals(value: Value) -> Result<Vec<UtcInterval>, OperationError> {
+    let value = match value {
+        Value::String(raw) => serde_json::from_str(&raw)
+            .map_err(|error| bad(format!("invalid interval JSON: {error}")))?,
+        value => value,
+    };
+    let intervals: Vec<WireInterval> = serde_json::from_value(value)
+        .map_err(|error| bad(format!("invalid interval list: {error}")))?;
+    intervals
+        .into_iter()
+        .map(|interval| {
+            Ok(UtcInterval {
+                start: utc_instant(&interval.start)?,
+                end: utc_instant(&interval.end)?,
+            })
+        })
+        .collect()
+}
+
+fn instant_text(timestamp: Timestamp) -> String {
+    timestamp.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+}
+
+fn naive_timestamp_text(timestamp: NaiveDateTime) -> String {
+    timestamp.format("%Y-%m-%dT%H:%M:%S%.f").to_string()
+}
+
+fn window_mode_text(mode: WindowMode) -> &'static str {
+    match mode {
+        WindowMode::Anchored => "anchored",
+        WindowMode::Rolling => "rolling",
+    }
+}
+
+fn period_kind_text(kind: PeriodKind) -> &'static str {
+    match kind {
+        PeriodKind::Days { .. } => "days",
+        PeriodKind::Week => "week",
+        PeriodKind::Month => "month",
+        PeriodKind::Year => "year",
+    }
+}
+
+fn period_span_days(kind: PeriodKind) -> Option<u32> {
+    match kind {
+        PeriodKind::Days { span } => Some(span),
+        PeriodKind::Week | PeriodKind::Month | PeriodKind::Year => None,
+    }
+}
+
+fn count_mode_text(mode: CountMode) -> &'static str {
+    match mode {
+        CountMode::Completion => "completion",
+        CountMode::DistinctDay => "distinct_day",
+    }
+}
+
+fn target_policy_version_view(version: &StoredTargetPolicy) -> TargetPolicyVersionView {
+    TargetPolicyVersionView {
+        policy_id: version.policy_id.clone(),
+        policy_version_id: version.policy_version_id.to_string(),
+        calendar_context_id: version.calendar_context_id.to_string(),
+        zone_id: version.zone_id.clone(),
+        rules_manifest_id: version.rules_manifest_id.to_string(),
+        window_mode: window_mode_text(version.window_mode),
+        period_kind: period_kind_text(version.period_kind),
+        period_span_days: period_span_days(version.period_kind),
+        period_anchor: version.period_anchor.map(instant_text),
+        week_start: version.week_start,
+        count_mode: count_mode_text(version.count_mode),
+        target_count: version.target,
+        duration_threshold_seconds: version.duration_threshold_seconds,
+        effective_start: instant_text(version.effective_start),
+        effective_end: version.effective_end.map(instant_text),
+        created_at: naive_timestamp_text(version.created_at),
+    }
+}
+
+fn evidence_scope_view(scope: &EvidenceScopeRecord) -> EvidenceScopeView {
+    EvidenceScopeView {
+        scope_id: scope.scope_id.clone(),
+        policy_version_id: scope.policy_version_id.to_string(),
+        calendar_context_id: scope.calendar_context_id.to_string(),
+        covered: scope.covered.clone(),
+        complete_through: instant_text(scope.complete_through),
+        gaps: scope.gaps.clone(),
+        created_at: naive_timestamp_text(scope.created_at),
     }
 }
 

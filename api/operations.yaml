@@ -143,3 +143,68 @@ operations:
       - { name: period_index, description: Required exactly when window_selector is anchored_period; negative indices allowed when representable, type: string, required: false, location: query }
       - { name: calendar_context_id, description: Calendar-context identity an explicit index binds to, type: string, required: true, location: query }
       - { name: evidence_scope_id, description: Recorded evidence-scope name supplying the snapshot facts and coverage; must belong to the selected policy version and calendar context, type: string, required: true, location: query }
+  - name: target_policy_create
+    description: Create one immutable target-policy version with an explicit policy, calendar context and period definition.
+    method: POST
+    path: /target-policies
+    read: false
+    output_type: TargetPolicyVersion
+    parameters:
+      - { name: policy_id, description: Stable policy identity grouping successive immutable versions, type: string, required: true, location: body }
+      - { name: policy_version_id, description: Immutable target-policy version identity, type: string, required: true, location: body }
+      - { name: calendar_context_id, description: Calendar/rules context identity bound to this version, type: string, required: true, location: body }
+      - { name: zone_id, description: IANA zone identity retained by the version, type: string, required: true, location: body }
+      - { name: rules_manifest_id, description: Immutable bundled rules-manifest identity, type: string, required: true, location: body }
+      - { name: window_mode, description: "One of anchored, rolling", type: string, required: true, location: body }
+      - { name: period_kind, description: "One of days, week, month, year", type: string, required: true, location: body }
+      - { name: period_span_days, description: Positive day span required exactly when period_kind is days, type: u32, required: false, location: body }
+      - { name: period_anchor, description: UTC instant of the anchored period origin's local midnight (RFC3339 without offset); required for anchored versions, type: string, required: false, location: body }
+      - { name: week_start, description: Explicit week-start weekday 0..6 (Monday..Sunday) for calendar-week versions, type: u32, required: false, location: body }
+      - { name: count_mode, description: "One of completion, distinct_day", type: string, required: true, location: body }
+      - { name: target_count, description: Target count 1..4294967295, type: u32, required: true, location: body }
+      - { name: duration_threshold_seconds, description: Optional per-occurrence duration threshold in integer seconds, type: u32, required: false, location: body }
+      - { name: effective_start, description: UTC instant at which this version becomes effective (RFC3339 without offset), type: string, required: true, location: body }
+      - { name: effective_end, description: Optional exclusive UTC instant at which this version stops being effective (RFC3339 without offset), type: string, required: false, location: body }
+      - { name: created_at, description: UTC creation timestamp (RFC3339 without offset), type: string, required: true, location: body }
+  - name: target_evidence_scope_record
+    description: Record one immutable qualification-evidence scope for an existing target-policy version.
+    method: POST
+    path: /target-policies/{policy_version_id}/evidence-scopes
+    read: false
+    output_type: EvidenceScope
+    parameters:
+      - { name: policy_version_id, description: Immutable target-policy version identity the evidence was recorded for, type: string, required: true, location: path }
+      - { name: scope_id, description: Caller-supplied stable evidence-scope name, type: string, required: true, location: body }
+      - { name: calendar_context_id, description: Calendar context this evidence was recorded for; must match the policy version, type: string, required: true, location: body }
+      - name: covered
+        description: Actually covered half-open UTC intervals; each interval names an inclusive start and exclusive end (RFC3339 without offset).
+        type: json
+        required: true
+        location: body
+        schema:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [start, end]
+            properties:
+              start: { type: string, description: Inclusive UTC interval start (RFC3339 without offset) }
+              end: { type: string, description: Exclusive UTC interval end (RFC3339 without offset) }
+        cli: { flag: covered }
+      - { name: complete_through, description: Exclusive UTC completeness watermark (RFC3339 without offset), type: string, required: true, location: body }
+      - name: gaps
+        description: Explicit uncovered half-open UTC intervals; each interval names an inclusive start and exclusive end (RFC3339 without offset).
+        type: json
+        required: true
+        location: body
+        schema:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [start, end]
+            properties:
+              start: { type: string, description: Inclusive UTC interval start (RFC3339 without offset) }
+              end: { type: string, description: Exclusive UTC interval end (RFC3339 without offset) }
+        cli: { flag: gaps }
+      - { name: created_at, description: UTC creation timestamp (RFC3339 without offset), type: string, required: true, location: body }
