@@ -28,6 +28,10 @@ pub enum GeneratedCommand {
     TaskStreak(TaskStreakArgs),
     /// Read the explainable target-progress projection for one immutable policy version at an explicit UTC cutoff.
     TargetProgress(TargetProgressArgs),
+    /// Create one immutable target-policy version with an explicit policy, calendar context and period definition.
+    TargetPolicyCreate(TargetPolicyCreateArgs),
+    /// Record one immutable qualification-evidence scope for an existing target-policy version.
+    TargetEvidenceScopeRecord(TargetEvidenceScopeRecordArgs),
 }
 
 impl GeneratedCommand {
@@ -44,6 +48,8 @@ impl GeneratedCommand {
             Self::TaskHistory(_) => "task_history",
             Self::TaskStreak(_) => "task_streak",
             Self::TargetProgress(_) => "target_progress",
+            Self::TargetPolicyCreate(_) => "target_policy_create",
+            Self::TargetEvidenceScopeRecord(_) => "target_evidence_scope_record",
         }
     }
 
@@ -60,6 +66,8 @@ impl GeneratedCommand {
             Self::TaskHistory(args) => serde_json::json!({"task_id": args.task_id.clone()}),
             Self::TaskStreak(args) => serde_json::json!({"task_id": args.task_id.clone(), "as_of": args.as_of.clone()}),
             Self::TargetProgress(args) => serde_json::json!({"task_id": args.task_id.clone(), "as_of": args.as_of.clone(), "policy_version_id": args.policy_version_id.clone(), "window_selector": args.window_selector.clone(), "period_index": args.period_index.clone(), "calendar_context_id": args.calendar_context_id.clone(), "evidence_scope_id": args.evidence_scope_id.clone()}),
+            Self::TargetPolicyCreate(args) => serde_json::json!({"policy_id": args.policy_id.clone(), "policy_version_id": args.policy_version_id.clone(), "calendar_context_id": args.calendar_context_id.clone(), "zone_id": args.zone_id.clone(), "rules_manifest_id": args.rules_manifest_id.clone(), "window_mode": args.window_mode.clone(), "period_kind": args.period_kind.clone(), "period_span_days": args.period_span_days.clone(), "period_anchor": args.period_anchor.clone(), "week_start": args.week_start.clone(), "count_mode": args.count_mode.clone(), "target_count": args.target_count, "duration_threshold_seconds": args.duration_threshold_seconds.clone(), "effective_start": args.effective_start.clone(), "effective_end": args.effective_end.clone(), "created_at": args.created_at.clone()}),
+            Self::TargetEvidenceScopeRecord(args) => serde_json::json!({"policy_version_id": args.policy_version_id.clone(), "scope_id": args.scope_id.clone(), "calendar_context_id": args.calendar_context_id.clone(), "covered": args.covered.clone(), "complete_through": args.complete_through.clone(), "gaps": args.gaps.clone(), "created_at": args.created_at.clone()}),
         }
     }
 }
@@ -203,4 +211,80 @@ pub struct TargetProgressArgs {
     /// Recorded evidence-scope name supplying the snapshot facts and coverage; must belong to the selected policy version and calendar context
     #[arg(long)]
     pub evidence_scope_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Args)]
+pub struct TargetPolicyCreateArgs {
+    /// Stable policy identity grouping successive immutable versions
+    #[arg(long)]
+    pub policy_id: String,
+    /// Immutable target-policy version identity
+    #[arg(long)]
+    pub policy_version_id: String,
+    /// Calendar/rules context identity bound to this version
+    #[arg(long)]
+    pub calendar_context_id: String,
+    /// IANA zone identity retained by the version
+    #[arg(long)]
+    pub zone_id: String,
+    /// Immutable bundled rules-manifest identity
+    #[arg(long)]
+    pub rules_manifest_id: String,
+    /// One of anchored, rolling
+    #[arg(long)]
+    pub window_mode: String,
+    /// One of days, week, month, year
+    #[arg(long)]
+    pub period_kind: String,
+    /// Positive day span required exactly when period_kind is days
+    #[arg(long)]
+    pub period_span_days: Option<u32>,
+    /// UTC instant of the anchored period origin's local midnight (RFC3339 without offset); required for anchored versions
+    #[arg(long)]
+    pub period_anchor: Option<String>,
+    /// Explicit week-start weekday 0..6 (Monday..Sunday) for calendar-week versions
+    #[arg(long)]
+    pub week_start: Option<u32>,
+    /// One of completion, distinct_day
+    #[arg(long)]
+    pub count_mode: String,
+    /// Target count 1..4294967295
+    #[arg(long)]
+    pub target_count: u32,
+    /// Optional per-occurrence duration threshold in integer seconds
+    #[arg(long)]
+    pub duration_threshold_seconds: Option<u32>,
+    /// UTC instant at which this version becomes effective (RFC3339 without offset)
+    #[arg(long)]
+    pub effective_start: String,
+    /// Optional exclusive UTC instant at which this version stops being effective (RFC3339 without offset)
+    #[arg(long)]
+    pub effective_end: Option<String>,
+    /// UTC creation timestamp (RFC3339 without offset)
+    #[arg(long)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Args)]
+pub struct TargetEvidenceScopeRecordArgs {
+    /// Immutable target-policy version identity the evidence was recorded for
+    pub policy_version_id: String,
+    /// Caller-supplied stable evidence-scope name
+    #[arg(long)]
+    pub scope_id: String,
+    /// Calendar context this evidence was recorded for; must match the policy version
+    #[arg(long)]
+    pub calendar_context_id: String,
+    /// Actually covered half-open UTC intervals; each interval names an inclusive start and exclusive end (RFC3339 without offset).
+    #[arg(long = "covered")]
+    pub covered: serde_json::Value,
+    /// Exclusive UTC completeness watermark (RFC3339 without offset)
+    #[arg(long)]
+    pub complete_through: String,
+    /// Explicit uncovered half-open UTC intervals; each interval names an inclusive start and exclusive end (RFC3339 without offset).
+    #[arg(long = "gaps")]
+    pub gaps: serde_json::Value,
+    /// UTC creation timestamp (RFC3339 without offset)
+    #[arg(long)]
+    pub created_at: String,
 }

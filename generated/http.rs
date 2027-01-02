@@ -33,6 +33,8 @@ pub const GENERATED_ROUTES: &[GeneratedRoute] = &[
     GeneratedRoute { name: "task_history", method: "GET", path: "/tasks/{task_id}/history" },
     GeneratedRoute { name: "task_streak", method: "GET", path: "/tasks/{task_id}/streak" },
     GeneratedRoute { name: "target_progress", method: "GET", path: "/tasks/{task_id}/target-progress" },
+    GeneratedRoute { name: "target_policy_create", method: "POST", path: "/target-policies" },
+    GeneratedRoute { name: "target_evidence_scope_record", method: "POST", path: "/target-policies/{policy_version_id}/evidence-scopes" },
 ];
 
 /// Declared input names for one generated operation.
@@ -57,6 +59,8 @@ pub const GENERATED_INPUT_NAMES: &[GeneratedInputNames] = &[
     GeneratedInputNames { name: "task_history", path: &["task_id"], query: &[], body: &[] },
     GeneratedInputNames { name: "task_streak", path: &["task_id"], query: &["as_of"], body: &[] },
     GeneratedInputNames { name: "target_progress", path: &["task_id"], query: &["as_of", "policy_version_id", "window_selector", "period_index", "calendar_context_id", "evidence_scope_id"], body: &[] },
+    GeneratedInputNames { name: "target_policy_create", path: &[], query: &[], body: &["policy_id", "policy_version_id", "calendar_context_id", "zone_id", "rules_manifest_id", "window_mode", "period_kind", "period_span_days", "period_anchor", "week_start", "count_mode", "target_count", "duration_threshold_seconds", "effective_start", "effective_end", "created_at"] },
+    GeneratedInputNames { name: "target_evidence_scope_record", path: &["policy_version_id"], query: &[], body: &["scope_id", "calendar_context_id", "covered", "complete_through", "gaps", "created_at"] },
 ];
 
 /// Look up the declared input names for one operation.
@@ -129,6 +133,8 @@ pub fn generated_router() -> Router<crate::AppState> {
         .route("/tasks/{task_id}/history", get(task_history))
         .route("/tasks/{task_id}/streak", get(task_streak))
         .route("/tasks/{task_id}/target-progress", get(target_progress))
+        .route("/target-policies", post(target_policy_create))
+        .route("/target-policies/{policy_version_id}/evidence-scopes", post(target_evidence_scope_record))
 }
 
 async fn task_create(
@@ -366,6 +372,55 @@ async fn target_progress(
             path,
             query,
             body: Value::Null,
+        },
+    )
+    .await
+}
+
+async fn target_policy_create(
+    State(state): State<crate::AppState>,
+    Query(query): Query<BTreeMap<String, String>>,
+    Json(body): Json<Value>,
+) -> Response {
+    let input_names = declared_input_names("target_policy_create").expect("generated operation input names are present");
+    if let Some(response) = reject_undeclared_query(&input_names, &query) {
+        return response;
+    }
+    if let Some(response) = reject_undeclared_body(&input_names, &body) {
+        return response;
+    }
+    crate::execute_operation_http(
+        &state,
+        "target_policy_create",
+        GeneratedOperationInput {
+            path: BTreeMap::new(),
+            query,
+            body,
+        },
+    )
+    .await
+}
+
+async fn target_evidence_scope_record(
+    State(state): State<crate::AppState>,
+    Path(path): Path<BTreeMap<String, String>>,
+    Query(query): Query<BTreeMap<String, String>>,
+    Json(body): Json<Value>,
+) -> Response {
+    let input_names = declared_input_names("target_evidence_scope_record").expect("generated operation input names are present");
+    if let Some(response) = reject_undeclared_query(&input_names, &query) {
+        return response;
+    }
+    if let Some(response) = reject_undeclared_body(&input_names, &body) {
+        return response;
+    }
+    crate::execute_operation_http(
+        &state,
+        "target_evidence_scope_record",
+        GeneratedOperationInput {
+            path,
+            query,
+            body,
         },
     )
     .await
